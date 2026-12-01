@@ -80,6 +80,7 @@ interface PendingAttachment {
   status: 'parsing' | 'ready' | 'failed'
   text: string
   error: string
+  elapsedSeconds: number
 }
 
 interface ChatSession {
@@ -401,6 +402,10 @@ async function spreadsheetText(file: File) {
 async function parsePendingAttachment(item: PendingAttachment) {
   item.status = 'parsing'
   item.error = ''
+  item.elapsedSeconds = 0
+  const timer = window.setInterval(() => {
+    if (item.status === 'parsing') item.elapsedSeconds += 1
+  }, 1000)
   try {
     if (/\.xlsx$/i.test(item.fileName)) {
       const text = await spreadsheetText(item.file)
@@ -415,6 +420,8 @@ async function parsePendingAttachment(item: PendingAttachment) {
   } catch (error) {
     item.status = 'failed'
     item.error = error instanceof Error ? error.message : '附件解析失败'
+  } finally {
+    window.clearInterval(timer)
   }
 }
 
@@ -451,7 +458,8 @@ async function handleAttachmentSelection(event: Event) {
       sizeBytes: file.size,
       status: 'parsing',
       text: '',
-      error: ''
+      error: '',
+      elapsedSeconds: 0
     })
   }
   pendingAttachments.value.push(...accepted)
@@ -1151,7 +1159,7 @@ function statusText(model: Model) {
         >
           <b>▧</b>
           <span class="attachment-name">{{ attachment.fileName }}</span>
-          <small v-if="attachment.status === 'parsing'">转换中…</small>
+          <small v-if="attachment.status === 'parsing'">转换中 {{ attachment.elapsedSeconds }} 秒…</small>
           <small v-else-if="attachment.status === 'failed'">{{ attachment.error }}</small>
           <small v-else>{{ formatFileSize(attachment.sizeBytes) }}</small>
           <button title="移除附件" @click="removePendingAttachment(attachment.id)">×</button>

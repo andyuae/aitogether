@@ -163,13 +163,22 @@ export async function parseAttachment(file: File) {
   const baseUrl = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '')
   const form = new FormData()
   form.append('file', file)
-  const response = await fetch(`${baseUrl}/chat/attachments/parse`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${getAuthToken() || ''}`
-    },
-    body: form
-  })
+  let response: Response
+  try {
+    response = await fetch(`${baseUrl}/chat/attachments/parse`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${getAuthToken() || ''}`
+      },
+      body: form,
+      signal: AbortSignal.timeout(125_000)
+    })
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'TimeoutError') {
+      throw new Error('附件转换超时，请压缩图片或换一张图片后重试')
+    }
+    throw new Error('附件转换网络异常，请稍后重试')
+  }
   const data = await response.json().catch(() => null)
   if (!response.ok) {
     throw new Error(data?.message || `附件解析失败（HTTP ${response.status}）`)
@@ -178,7 +187,7 @@ export async function parseAttachment(file: File) {
     fileName: string
     mimeType: string
     sizeBytes: number
-    method: 'text' | 'ocr'
+    method: 'text' | 'ocr' | 'vision'
     pages: number
     text: string
   }

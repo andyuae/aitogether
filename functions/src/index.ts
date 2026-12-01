@@ -563,7 +563,7 @@ function normalizeExtractedText(value: string) {
     .slice(0, 60_000);
 }
 
-async function parseWithDeepseekOcr(file: File) {
+async function parseWithDeepseekOcr(file: File, timeoutMs = 180_000) {
   const apiKey = await getDeepseekApiKey();
   const form = new FormData();
   form.append("purpose", "text_recognition");
@@ -576,7 +576,7 @@ async function parseWithDeepseekOcr(file: File) {
     method: "POST",
     headers: { Authorization: `Bearer ${apiKey}` },
     body: form,
-    signal: AbortSignal.timeout(180_000)
+    signal: AbortSignal.timeout(timeoutMs)
   });
   const raw = (await response.text()).trim();
   if (!response.ok) throw new Error(`OCR_HTTP_${response.status}`);
@@ -591,6 +591,80 @@ async function parseWithDeepseekOcr(file: File) {
   );
   if (!text) throw new Error("OCR_EMPTY");
   return { text, pages: Number(data.page_count || data.pages?.length || 0) };
+}
+
+async function loadVisionTarget() {
+  const result = await pool.query(
+    `select p.provider_key, p.display_name, p.api_base_url,
+            p.encrypted_api_key, p.key_nonce,
+            m.model_id, m.input_price_per_million, m.output_price_per_million
+       from app.ai_providers p
+       join app.ai_models m on m.provider_id = p.id
+      where p.provider_key in ('gemini', 'openai')
+        and p.enabled = true
+        and p.key_configured = true
+        and p.encrypted_api_key is not null
+        and m.enabled = true
+      order by
+        case p.provider_key when 'gemini' then 1 when 'openai' then 2 else 9 end,
+        m.sort_order,
+        m.model_id
+      limit 1`
+  );
+  const row = result.rows[0];
+  return row ? mapParticipant(row) : null;
+}
+
+async function parseImageWithVision(file: File) {
+  const target = await loadVisionTarget();
+  if (!target) throw new Error("NO_VISION_MODEL");
+  const base64 = Buffer.from(await file.arrayBuffer()).toString("base64");
+  const response = await fetch(`${target.baseUrl.replace(/\/$/, "")}/chat/completions`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${target.apiKey}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      model: target.modelId,
+      stream: false,
+      max_tokens: 2000,
+      messages: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: "请识别图片中的所有文字，并完整描述图片内容，包括可见产品、品牌、外观、部件和用途。只描述能够确认的事实，不确定的信息明确标注。"
+            },
+            {
+              type: "image_url",
+              image_url: {
+                url: `data:${file.type || "image/png"};base64,${base64}`
+              }
+            }
+          ]
+        }
+      ]
+    }),
+    signal: AbortSignal.timeout(60_000)
+  });
+  if (!response.ok) throw new Error(`VISION_HTTP_${response.status}`);
+  const data = (await response.json()) as any;
+  const rawContent = data.choices?.[0]?.message?.content;
+  const content =
+    typeof rawContent === "string"
+      ? rawContent
+      : Array.isArray(rawContent)
+        ? rawContent.map((item: any) => item?.text || "").join("\n")
+        : "";
+  const text = normalizeExtractedText(content);
+  if (!text) throw new Error("VISION_EMPTY");
+  return {
+    text,
+    method: "vision" as const,
+    model: `${target.providerName} · ${target.modelId}`
+  };
 }
 
 function friendlyUpstreamError(error: unknown) {
@@ -1137,7 +1211,26 @@ app.post("/chat/attachments/parse", async (c) => {
       });
     }
 
-    const parsed = await parseWithDeepseekOcr(file);
+    if (file.type.startsWith("image/")) {
+      try {
+        const vision = await parseImageWithVision(file);
+        return c.json({
+          fileName: file.name,
+          mimeType: file.type,
+          sizeBytes: file.size,
+          method: vision.method,
+          pages: 1,
+          text: `视觉识别模型：${vision.model}\n\n${vision.text}`
+        });
+      } catch {
+        // 视觉模型不可用时继续尝试 OCR 文字识别
+      }
+    }
+
+    const parsed = await parseWithDeepseekOcr(
+      file,
+      file.type.startsWith("image/") ? 60_000 : 180_000
+    );
     return c.json({
       fileName: file.name,
       mimeType: file.type || "application/octet-stream",
