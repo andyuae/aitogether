@@ -357,6 +357,7 @@ async function savePrices() {
 
 watch([activeTab, month], ([tab]) => {
   if (tab === 'usage') void loadUsage()
+  if (tab === 'users') void loadUsers()
 })
 
 function rowTotal(days: UsageDay[]) {
@@ -372,59 +373,189 @@ function usageRowClassName({ row }: { row: UsageTableRow }) {
 }
 
 interface AppUser {
+  id: string
   username: string
   role: 'super_admin' | 'user'
   status: 'active' | 'disabled'
   createdAt: string
-  lastLogin: string
+  lastLoginAt: string | null
 }
 
-const users = reactive<AppUser[]>([
-  { username: 'zs', role: 'super_admin', status: 'active', createdAt: '2026-12-01', lastLogin: '—' }
-])
+function apiErrorMessage(error: unknown, fallback: string) {
+  return (
+    (error as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+    fallback
+  )
+}
 
+const users = ref<AppUser[]>([])
+const usersLoading = ref(false)
+const userSaving = ref(false)
 const addVisible = ref(false)
-const addForm = reactive({ username: '', password: '' })
+const addForm = reactive({ username: '', password: '', confirmPassword: '' })
+const editVisible = ref(false)
+const editTarget = ref<AppUser | null>(null)
+const editForm = reactive({ username: '', password: '', confirmPassword: '' })
 
-function submitAddUser() {
-  if (!addForm.username.trim()) {
+async function loadUsers() {
+  usersLoading.value = true
+  try {
+    const data = await api.get<{ users: AppUser[] }>('/admin/users')
+    users.value = data.users
+  } catch (error) {
+    ElMessage.error(apiErrorMessage(error, '用户列表加载失败'))
+  } finally {
+    usersLoading.value = false
+  }
+}
+
+function openAddUser() {
+  addForm.username = ''
+  addForm.password = ''
+  addForm.confirmPassword = ''
+  addVisible.value = true
+}
+
+function validateUserForm(username: string, password: string, confirmPassword: string) {
+  const normalized = username.trim()
+  if (!normalized) return '请输入用户名'
+  if (normalized.length > 50) return '用户名不能超过 50 个字符'
+  if (!/^[\p{L}\p{N}_-]+$/u.test(normalized)) {
+    return '用户名只能包含中文、英文、数字、下划线和短横线'
+  }
+  if (password.length < 8) return '密码最短 8 位'
+  if (password.length > 128) return '密码不能超过 128 位'
+  if (password !== confirmPassword) return '两次输入的密码不一致'
+  return ''
+}
+
+async function submitAddUser() {
+  const message = validateUserForm(
+    addForm.username,
+    addForm.password,
+    addForm.confirmPassword
+  )
+  if (message) {
+    ElMessage.warning(message)
+    return
+  }
+  userSaving.value = true
+  try {
+    await api.post('/admin/users', {
+      username: addForm.username.trim(),
+      password: addForm.password
+    })
+    addForm.username = ''
+    addForm.password = ''
+    addForm.confirmPassword = ''
+    addVisible.value = false
+    await loadUsers()
+    ElMessage.success('用户已创建')
+  } catch (error) {
+    ElMessage.error(apiErrorMessage(error, '新增用户失败'))
+  } finally {
+    userSaving.value = false
+  }
+}
+
+function openEditUser(user: AppUser) {
+  editTarget.value = user
+  editForm.username = user.username
+  editForm.password = ''
+  editForm.confirmPassword = ''
+  editVisible.value = true
+}
+
+async function submitEditUser() {
+  if (!editTarget.value) return
+  const normalizedUsername = editForm.username.trim()
+  const target = editTarget.value
+  if (!normalizedUsername) {
     ElMessage.warning('请输入用户名')
     return
   }
-  if (addForm.password.length < 8) {
-    ElMessage.warning('密码最短 8 位')
+  if (target.role === 'user' && !/^[\p{L}\p{N}_-]+$/u.test(normalizedUsername)) {
+    ElMessage.warning('用户名只能包含中文、英文、数字、下划线和短横线')
     return
   }
-  users.push({
-    username: addForm.username.trim(),
-    role: 'user',
-    status: 'active',
-    createdAt: '2026-12-01',
-    lastLogin: '—'
-  })
-  addForm.username = ''
-  addForm.password = ''
-  addVisible.value = false
-  ElMessage.success('已新增用户（演示）')
+  if (editForm.password) {
+    const message = validateUserForm(
+      normalizedUsername,
+      editForm.password,
+      editForm.confirmPassword
+    )
+    if (message) {
+      ElMessage.warning(message)
+      return
+    }
+  } else if (target.role === 'super_admin') {
+    ElMessage.warning('请输入新的超级管理员密码')
+    return
+  }
+
+  userSaving.value = true
+  try {
+    const data = await api.post<{ passwordChanged: boolean }>(
+      `/admin/users/${target.id}/update`,
+      {
+        username: target.role === 'super_admin' ? target.username : normalizedUsername,
+        password: editForm.password || undefined
+      }
+    )
+    editVisible.value = false
+    await loadUsers()
+    ElMessage.success(data.passwordChanged ? '密码已修改' : '用户信息已保存')
+  } catch (error) {
+    ElMessage.error(apiErrorMessage(error, '保存用户失败'))
+  } finally {
+    userSaving.value = false
+  }
 }
 
-function toggleUser(u: AppUser) {
-  u.status = u.status === 'active' ? 'disabled' : 'active'
-  ElMessage.success(`账号已${u.status === 'active' ? '启用' : '停用'}（演示）`)
+async function toggleUser(user: AppUser) {
+  if (user.role === 'super_admin') {
+    ElMessage.warning('超级管理员账号不能停用')
+    return
+  }
+  try {
+    const enabled = user.status !== 'active'
+    const data = await api.post<{ status: AppUser['status'] }>(
+      `/admin/users/${user.id}/status`,
+      { enabled }
+    )
+    user.status = data.status
+    ElMessage.success(enabled ? '账号已启用' : '账号已停用，旧登录会话已撤销')
+  } catch (error) {
+    ElMessage.error(apiErrorMessage(error, '修改账号状态失败'))
+  }
 }
 
-function removeUser(u: AppUser) {
-  ElMessageBox.confirm(`删除后账号「${u.username}」及其对话、附件将永久删除，不可恢复。`, '删除用户', {
-    confirmButtonText: '永久删除',
-    cancelButtonText: '取消',
-    type: 'warning'
-  })
-    .then(() => {
-      const i = users.indexOf(u)
-      if (i >= 0) users.splice(i, 1)
-      ElMessage.success('已删除用户（演示）')
-    })
-    .catch(() => {})
+async function removeUser(user: AppUser) {
+  if (user.role === 'super_admin') {
+    ElMessage.warning('超级管理员账号不能删除')
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      `删除后账号「${user.username}」及其对话、附件将永久删除，不可恢复。`,
+      '删除用户',
+      {
+        confirmButtonText: '永久删除',
+        cancelButtonText: '取消',
+        type: 'warning'
+      }
+    )
+    await api.delete(`/admin/users/${user.id}`)
+    users.value = users.value.filter((item) => item.id !== user.id)
+    ElMessage.success('用户已删除')
+  } catch (error) {
+    if (error === 'cancel' || error === 'close') return
+    ElMessage.error(apiErrorMessage(error, '删除用户失败'))
+  }
+}
+
+function formatUserTime(value: string | null) {
+  return value ? dayjs(value).format('YYYY-MM-DD HH:mm') : '—'
 }
 
 const tabs: Array<{ key: Tab; label: string }> = [
@@ -586,10 +717,10 @@ const tabs: Array<{ key: Tab; label: string }> = [
         <section v-else class="panel">
           <div class="head">
             <h3>👥 用户管理</h3>
-            <el-button type="primary" @click="addVisible = true">＋ 新增用户</el-button>
+            <el-button type="primary" @click="openAddUser">＋ 新增用户</el-button>
           </div>
 
-          <el-table :data="users" size="small">
+          <el-table v-loading="usersLoading" :data="users" size="small" empty-text="暂无用户">
             <el-table-column prop="username" label="用户名" min-width="160">
               <template #default="scope">
                 <strong>{{ scope.row.username }}</strong>
@@ -604,15 +735,27 @@ const tabs: Array<{ key: Tab; label: string }> = [
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column prop="createdAt" label="创建时间" width="120" />
-            <el-table-column prop="lastLogin" label="最近登录" width="120" />
+            <el-table-column label="创建时间" width="140">
+              <template #default="scope">
+                {{ formatUserTime(scope.row.createdAt) }}
+              </template>
+            </el-table-column>
+            <el-table-column label="最近登录" width="150">
+              <template #default="scope">
+                {{ formatUserTime(scope.row.lastLoginAt) }}
+              </template>
+            </el-table-column>
             <el-table-column label="操作" width="220">
               <template #default="scope">
                 <template v-if="scope.row.role === 'super_admin'">
-                  <el-button link type="primary" @click="ElMessage.info('修改超级管理员密码（演示）')">修改密码</el-button>
+                  <el-button link type="primary" @click="openEditUser(scope.row as AppUser)">
+                    修改密码
+                  </el-button>
                 </template>
                 <template v-else>
-                  <el-button link type="primary" @click="ElMessage.info('修改用户（演示）')">编辑</el-button>
+                  <el-button link type="primary" @click="openEditUser(scope.row as AppUser)">
+                    编辑
+                  </el-button>
                   <el-button link type="primary" @click="toggleUser(scope.row as AppUser)">
                     {{ scope.row.status === 'active' ? '停用' : '启用' }}
                   </el-button>
@@ -634,10 +777,65 @@ const tabs: Array<{ key: Tab; label: string }> = [
         <el-form-item label="初始密码">
           <el-input v-model="addForm.password" type="password" placeholder="最短 8 位" />
         </el-form-item>
+        <el-form-item label="确认密码">
+          <el-input
+            v-model="addForm.confirmPassword"
+            type="password"
+            placeholder="再次输入初始密码"
+            @keyup.enter="submitAddUser"
+          />
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="addVisible = false">取消</el-button>
-        <el-button type="primary" @click="submitAddUser">创建用户</el-button>
+        <el-button type="primary" :loading="userSaving" @click="submitAddUser">
+          创建用户
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="editVisible"
+      :title="editTarget?.role === 'super_admin' ? '修改超级管理员密码' : '编辑用户'"
+      width="420px"
+    >
+      <el-form label-position="top">
+        <el-form-item label="用户名">
+          <el-input
+            v-model="editForm.username"
+            :disabled="editTarget?.role === 'super_admin'"
+          />
+          <small v-if="editTarget?.role === 'super_admin'" class="muted">
+            超级管理员用户名不能修改
+          </small>
+        </el-form-item>
+        <el-form-item
+          :label="editTarget?.role === 'super_admin' ? '新密码' : '新密码（可选）'"
+        >
+          <el-input
+            v-model="editForm.password"
+            type="password"
+            :placeholder="
+              editTarget?.role === 'super_admin'
+                ? '最短 8 位'
+                : '留空则不修改密码'
+            "
+          />
+        </el-form-item>
+        <el-form-item v-if="editForm.password" label="确认新密码">
+          <el-input
+            v-model="editForm.confirmPassword"
+            type="password"
+            placeholder="再次输入新密码"
+            @keyup.enter="submitEditUser"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="editVisible = false">取消</el-button>
+        <el-button type="primary" :loading="userSaving" @click="submitEditUser">
+          保存
+        </el-button>
       </template>
     </el-dialog>
 

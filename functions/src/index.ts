@@ -1977,6 +1977,339 @@ function shanghaiMonth(value: string | undefined) {
   return /^\d{4}-(0[1-9]|1[0-2])$/.test(month) ? month : null;
 }
 
+function normalizeManagedUsername(value: unknown) {
+  const username = String(value || "").trim();
+  if (!username) return { error: "用户名不能为空" as const };
+  if (username.length > 50) return { error: "用户名不能超过 50 个字符" as const };
+  if (!/^[\p{L}\p{N}_-]+$/u.test(username)) {
+    return { error: "用户名只能包含中文、英文、数字、下划线和短横线" as const };
+  }
+  return { username };
+}
+
+function validateManagedPassword(value: unknown, required: boolean) {
+  const password = String(value || "");
+  if (!password && !required) return { password: "" };
+  if (password.length < 8) return { error: "密码最短 8 位" as const };
+  if (password.length > 128) return { error: "密码不能超过 128 位" as const };
+  return { password };
+}
+
+async function writeAdminAudit(
+  client: { query: (text: string, values?: unknown[]) => Promise<unknown> },
+  actorId: string,
+  action: string,
+  targetId: string,
+  detail: Record<string, unknown> = {}
+) {
+  await client.query(
+    `insert into app.admin_audit_logs (actor_id, action, target_type, target_id, detail)
+     values ($1, $2, 'user', $3, $4::jsonb)`,
+    [actorId, action, targetId, JSON.stringify(detail)]
+  );
+}
+
+app.get("/admin/users", async (c) => {
+  if (!(await requireAdmin(c))) return c.json({ message: "无权限" }, 403);
+  const result = await pool.query(
+    `select id, username, role, status, created_at, last_login_at
+       from app.app_users
+      order by
+        case role when 'super_admin' then 0 else 1 end,
+        created_at,
+        username`
+  );
+  return c.json({
+    users: result.rows.map((row) => ({
+      id: row.id,
+      username: row.username,
+      role: row.role,
+      status: row.status,
+      createdAt: row.created_at,
+      lastLoginAt: row.last_login_at
+    }))
+  });
+});
+
+app.post("/admin/users", async (c) => {
+  const admin = await requireAdmin(c);
+  if (!admin) return c.json({ message: "无权限" }, 403);
+  let body: { username?: string; password?: string };
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ message: "用户信息格式不正确" }, 400);
+  }
+  const usernameResult = normalizeManagedUsername(body.username);
+  if ("error" in usernameResult) return c.json({ message: usernameResult.error }, 400);
+  const passwordResult = validateManagedPassword(body.password, true);
+  if ("error" in passwordResult) return c.json({ message: passwordResult.error }, 400);
+
+  const client = await pool.connect();
+  try {
+    await client.query("begin");
+    const exists = await client.query(
+      `select id from app.app_users where lower(username) = lower($1)`,
+      [usernameResult.username]
+    );
+    if (exists.rows[0]) {
+      await client.query("rollback");
+      return c.json({ message: "用户名已存在" }, 409);
+    }
+    const created = await client.query(
+      `insert into app.app_users
+        (username, password_hash, role, status, created_by)
+       values ($1, crypt($2, gen_salt('bf', 12)), 'user', 'active', $3)
+       returning id, username, role, status, created_at, last_login_at`,
+      [usernameResult.username, passwordResult.password, admin.id]
+    );
+    const user = created.rows[0];
+    await writeAdminAudit(client, admin.id, "user_create", user.id, {
+      username: user.username
+    });
+    await client.query("commit");
+    return c.json({
+      user: {
+        id: user.id,
+        username: user.username,
+        role: user.role,
+        status: user.status,
+        createdAt: user.created_at,
+        lastLoginAt: user.last_login_at
+      }
+    });
+  } catch (error) {
+    await client.query("rollback");
+    if ((error as { code?: string }).code === "23505") {
+      return c.json({ message: "用户名已存在" }, 409);
+    }
+    return c.json({ message: "新增用户失败" }, 500);
+  } finally {
+    client.release();
+  }
+});
+
+app.post("/admin/users/:id/update", async (c) => {
+  const admin = await requireAdmin(c);
+  if (!admin) return c.json({ message: "无权限" }, 403);
+  const id = c.req.param("id");
+  if (!/^[0-9a-f-]{36}$/i.test(id)) {
+    return c.json({ message: "用户编号无效" }, 400);
+  }
+  let body: { username?: string; password?: string };
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ message: "用户信息格式不正确" }, 400);
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("begin");
+    const found = await client.query(
+      `select id, username, role, status from app.app_users where id = $1 for update`,
+      [id]
+    );
+    const target = found.rows[0];
+    if (!target) {
+      await client.query("rollback");
+      return c.json({ message: "用户不存在" }, 404);
+    }
+
+    const hasUsername = Object.prototype.hasOwnProperty.call(body, "username");
+    const usernameResult = hasUsername
+      ? normalizeManagedUsername(body.username)
+      : { username: target.username };
+    if ("error" in usernameResult) {
+      await client.query("rollback");
+      return c.json({ message: usernameResult.error }, 400);
+    }
+    const passwordResult = validateManagedPassword(body.password, false);
+    if ("error" in passwordResult) {
+      await client.query("rollback");
+      return c.json({ message: passwordResult.error }, 400);
+    }
+
+    if (
+      target.role === "super_admin" &&
+      usernameResult.username.toLowerCase() !== String(target.username).toLowerCase()
+    ) {
+      await client.query("rollback");
+      return c.json({ message: "超级管理员用户名不能修改" }, 403);
+    }
+    if (
+      target.role === "super_admin" &&
+      !passwordResult.password
+    ) {
+      await client.query("rollback");
+      return c.json({ message: "超级管理员只能修改密码" }, 400);
+    }
+    if (!passwordResult.password && usernameResult.username === target.username) {
+      await client.query("rollback");
+      return c.json({ message: "没有需要保存的修改" }, 400);
+    }
+
+    const exists = await client.query(
+      `select id from app.app_users
+        where lower(username) = lower($1) and id <> $2`,
+      [usernameResult.username, id]
+    );
+    if (exists.rows[0]) {
+      await client.query("rollback");
+      return c.json({ message: "用户名已存在" }, 409);
+    }
+
+    let updated;
+    if (passwordResult.password) {
+      updated = await client.query(
+        `update app.app_users
+            set username = $2,
+                password_hash = crypt($3, gen_salt('bf', 12)),
+                updated_at = now()
+          where id = $1
+          returning id, username, role, status, created_at, last_login_at`,
+        [id, usernameResult.username, passwordResult.password]
+      );
+      const currentTokenHash = hashToken(bearer(c));
+      await client.query(
+        `update app.auth_sessions
+            set revoked_at = now()
+          where user_id = $1
+            and revoked_at is null
+            and token_hash <> $2`,
+        [id, currentTokenHash]
+      );
+    } else {
+      updated = await client.query(
+        `update app.app_users
+            set username = $2, updated_at = now()
+          where id = $1
+          returning id, username, role, status, created_at, last_login_at`,
+        [id, usernameResult.username]
+      );
+    }
+    const user = updated.rows[0];
+    await writeAdminAudit(client, admin.id, "user_update", id, {
+      username: user.username,
+      passwordChanged: Boolean(passwordResult.password)
+    });
+    await client.query("commit");
+    return c.json({
+      user: {
+        id: user.id,
+        username: user.username,
+        role: user.role,
+        status: user.status,
+        createdAt: user.created_at,
+        lastLoginAt: user.last_login_at
+      },
+      passwordChanged: Boolean(passwordResult.password)
+    });
+  } catch (error) {
+    await client.query("rollback");
+    if ((error as { code?: string }).code === "23505") {
+      return c.json({ message: "用户名已存在" }, 409);
+    }
+    return c.json({ message: "更新用户失败" }, 500);
+  } finally {
+    client.release();
+  }
+});
+
+app.post("/admin/users/:id/status", async (c) => {
+  const admin = await requireAdmin(c);
+  if (!admin) return c.json({ message: "无权限" }, 403);
+  const id = c.req.param("id");
+  if (!/^[0-9a-f-]{36}$/i.test(id)) {
+    return c.json({ message: "用户编号无效" }, 400);
+  }
+  let body: { enabled?: boolean };
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ message: "状态格式不正确" }, 400);
+  }
+  if (typeof body.enabled !== "boolean") {
+    return c.json({ message: "状态格式不正确" }, 400);
+  }
+  const client = await pool.connect();
+  try {
+    await client.query("begin");
+    const found = await client.query(
+      `select id, username, role from app.app_users where id = $1 for update`,
+      [id]
+    );
+    const target = found.rows[0];
+    if (!target) {
+      await client.query("rollback");
+      return c.json({ message: "用户不存在" }, 404);
+    }
+    if (target.role === "super_admin") {
+      await client.query("rollback");
+      return c.json({ message: "超级管理员账号不能停用" }, 403);
+    }
+    const status = body.enabled ? "active" : "disabled";
+    await client.query(
+      `update app.app_users set status = $2, updated_at = now() where id = $1`,
+      [id, status]
+    );
+    if (!body.enabled) {
+      await client.query(
+        `update app.auth_sessions set revoked_at = now()
+          where user_id = $1 and revoked_at is null`,
+        [id]
+      );
+    }
+    await writeAdminAudit(client, admin.id, body.enabled ? "user_enable" : "user_disable", id, {
+      username: target.username
+    });
+    await client.query("commit");
+    return c.json({ ok: true, status });
+  } catch {
+    await client.query("rollback");
+    return c.json({ message: "修改账号状态失败" }, 500);
+  } finally {
+    client.release();
+  }
+});
+
+app.delete("/admin/users/:id", async (c) => {
+  const admin = await requireAdmin(c);
+  if (!admin) return c.json({ message: "无权限" }, 403);
+  const id = c.req.param("id");
+  if (!/^[0-9a-f-]{36}$/i.test(id)) {
+    return c.json({ message: "用户编号无效" }, 400);
+  }
+  const client = await pool.connect();
+  try {
+    await client.query("begin");
+    const found = await client.query(
+      `select id, username, role from app.app_users where id = $1 for update`,
+      [id]
+    );
+    const target = found.rows[0];
+    if (!target) {
+      await client.query("rollback");
+      return c.json({ message: "用户不存在" }, 404);
+    }
+    if (target.role === "super_admin") {
+      await client.query("rollback");
+      return c.json({ message: "超级管理员账号不能删除" }, 403);
+    }
+    await client.query(`delete from app.app_users where id = $1`, [id]);
+    await writeAdminAudit(client, admin.id, "user_delete", id, {
+      username: target.username
+    });
+    await client.query("commit");
+    return c.json({ ok: true });
+  } catch {
+    await client.query("rollback");
+    return c.json({ message: "删除用户失败" }, 500);
+  } finally {
+    client.release();
+  }
+});
+
 app.get("/admin/usage", async (c) => {
   if (!(await requireAdmin(c))) return c.json({ message: "无权限" }, 403);
   const month = shanghaiMonth(c.req.query("month"));
