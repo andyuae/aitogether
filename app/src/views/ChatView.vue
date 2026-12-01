@@ -1052,32 +1052,32 @@ function statusText(model: Model) {
 }
 
 .topbar {
-  height: 52px;
+  height: 36px;
   display: flex;
   align-items: flex-end;
-  gap: 8px;
-  padding: 7px 12px 0;
+  gap: 6px;
+  padding: 3px 8px 0;
   background: #e8ecf2;
   border-bottom: 1px solid var(--border);
 }
 
 .topbar > .el-button {
-  margin-bottom: 9px;
+  margin-bottom: 4px;
   flex: none;
 }
 
 .topbar > .el-dropdown,
 .topbar > .avatar {
-  margin-bottom: 9px;
+  margin-bottom: 4px;
 }
 
 .session-tabs {
   display: flex;
   align-items: flex-end;
-  gap: 4px;
+  gap: 3px;
   min-width: 0;
   max-width: min(780px, 70vw);
-  height: 45px;
+  height: 32px;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -1088,17 +1088,17 @@ function statusText(model: Model) {
 
 .session-tab {
   position: relative;
-  flex: 0 1 220px;
-  min-width: 150px;
-  max-width: 280px;
-  height: 38px;
+  flex: 0 1 190px;
+  min-width: 126px;
+  max-width: 240px;
+  height: 28px;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 0 7px 0 13px;
+  gap: 4px;
+  padding: 0 5px 0 10px;
   border: 1px solid transparent;
   border-bottom: none;
-  border-radius: 10px 10px 0 0;
+  border-radius: 8px 8px 0 0;
   background: #f5f6f8;
   color: var(--text-2);
   cursor: pointer;
@@ -1121,20 +1121,20 @@ function statusText(model: Model) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12.5px;
+  font-size: 11.5px;
   text-align: left;
 }
 
 .tab-close {
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   border-radius: 50%;
   opacity: 0;
-  font-size: 16px;
+  font-size: 13px;
   line-height: 1;
   transition: opacity 0.12s ease, background 0.12s ease;
 }
