@@ -1305,7 +1305,10 @@ function statusText(model: Model) {
           />
           <b v-else>▧</b>
           <span class="attachment-name">{{ attachment.fileName }}</span>
-          <small v-if="attachment.status === 'parsing'">转换中 {{ attachment.elapsedSeconds }} 秒…</small>
+          <small v-if="attachment.status === 'parsing'">
+            {{ attachment.mimeType.startsWith('image/') ? '本地读取中' : '转换中' }}
+            {{ attachment.elapsedSeconds }} 秒…
+          </small>
           <small v-else-if="attachment.status === 'failed'">{{ attachment.error }}</small>
           <small v-else>{{ formatFileSize(attachment.sizeBytes) }}</small>
           <button title="移除附件" @click="removePendingAttachment(attachment.id)">×</button>
