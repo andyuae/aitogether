@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>回收站 · AI 并行对话平台（原型）</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="assets/styles.css" />
+</head>
+<body id="trashPage">
+  <header class="topbar">
+    <a class="btn btn-ghost btn-sm" href="chat.html">← 返回聊天</a>
+    <span class="conv-title">回收站</span>
+    <div class="topbar-right">
+      <a class="btn btn-ghost btn-sm" href="history.html">▤ 历史对话</a>
+      <div class="avatar">我</div>
+    </div>
+  </header>
+
+  <main class="page">
+    <div class="page-head">
+      <div>
+        <h1>回收站</h1>
+        <div class="sub">删除的对话在这里保留 30 天，到期自动彻底删除</div>
+      </div>
+      <span class="spacer"></span>
+      <span class="badge warn">共 2 条 · 可恢复</span>
+    </div>
+
+    <section class="panel">
+      <div class="conv-list">
+        <div class="conv-row">
+          <div class="conv-main">
+            <strong class="conv-title-text">旧版需求讨论：只做单模型聊天</strong>
+            <small>删除于 2026/11/30 21:18 · 还剩 29 天</small>
+          </div>
+          <div class="conv-meta">
+            <span>7 条消息</span>
+            <span>2 个模型</span>
+          </div>
+          <div class="row-actions">
+            <button class="link-btn restore-btn">恢复</button>
+            <button class="link-btn link-danger purge-btn">彻底删除</button>
+          </div>
+        </div>
+
+        <div class="conv-row">
+          <div class="conv-main">
+            <strong class="conv-title-text">测试对话：五个模型的自我介绍</strong>
+            <small>删除于 2026/11/28 10:05 · 还剩 27 天</small>
+          </div>
+          <div class="conv-meta">
+            <span>2 条消息</span>
+            <span>5 个模型</span>
+          </div>
+          <div class="row-actions">
+            <button class="link-btn restore-btn">恢复</button>
+            <button class="link-btn link-danger purge-btn">彻底删除</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <p class="muted small mt-12">
+      说明：彻底删除后不可恢复，包含对话内容、附件与会议纪要。</p>
+  </main>
+
+  <div class="modal-mask" id="confirmModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="confirmTitle">确认操作</h3>
+        <span class="spacer"></span>
+        <button class="icon-btn" data-close="confirmModal">✕</button>
+      </div>
+      <div class="modal-body"><p id="confirmText" class="mb-0"></p></div>
+      <div class="modal-foot">
+        <button class="btn" data-close="confirmModal">取消</button>
+        <button class="btn btn-danger" id="confirmOk">确认</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/app.js"></script>
+</body>
+</html>

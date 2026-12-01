@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>设置 · AI 并行对话平台（原型）</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="assets/styles.css" />
+</head>
+<body id="settingsPage">
+  <header class="topbar">
+    <a class="btn btn-ghost btn-sm" href="chat.html">← 返回聊天</a>
+    <span class="conv-title">设置</span>
+    <div class="topbar-right">
+      <a class="btn btn-ghost btn-sm" href="history.html">▤ 历史对话</a>
+      <div class="avatar">我</div>
+    </div>
+  </header>
+
+  <main class="page">
+    <div class="page-head">
+      <div>
+        <h1>设置</h1>
+        <div class="sub">仅超级管理员可见；普通用户看不到此页面</div>
+      </div>
+    </div>
+
+    <div class="settings-layout">
+      <nav class="settings-nav">
+        <button data-tab="keys" class="active">🔑 AI 服务密钥配置</button>
+        <button data-tab="secretary">👩🏻‍💼 小秘书设置</button>
+        <button data-tab="usage">📊 用量统计</button>
+        <button data-tab="users">👥 用户管理</button>
+      </nav>
+
+      <div class="settings-content">
+        <!-- 密钥配置 -->
+        <section class="settings-section active" id="section-keys">
+          <div class="panel panel-pad">
+            <div class="provider-head">
+              <h3>AI 服务密钥配置</h3>
+              <span class="spacer"></span>
+              <button class="btn btn-primary" id="testAll">一键测试全部</button>
+            </div>
+            <p class="muted small mb-0">
+              填入各家的 API 密钥，密钥加密保存在服务器数据库，网页上只显示「已配置」，不会回显内容。
+              保存后可点「测试连接」验证是否可用；接口地址可改为中转地址。
+            </p>
+            <div id="testAllResults" class="hidden mt-8"></div>
+          </div>
+
+          <div class="panel panel-pad provider-card">
+            <div class="provider-head">
+              <h3><span class="provider-dot openai"></span>ChatGPT <span class="badge success">已配置</span></h3>
+              <span class="spacer"></span>
+              <label class="switch"><input type="checkbox" checked /><span class="track"></span>参与回答</label>
+            </div>
+            <div class="key-row">
+              <input class="input" type="password" data-key-input placeholder="输入新密钥可更换（保存后不会回显）" />
+              <button class="btn btn-primary" data-save-key>保存密钥</button>
+              <button class="btn" data-test>测试连接</button>
+              <span class="test-result"></span>
+            </div>
+            <div class="url-row">
+              <div class="field">
+                <label>接口地址</label>
+                <input class="input" value="https://api.openai.com/v1" />
+                <div class="hint">可改为中转站地址，再拉取真实可用模型。</div>
+              </div>
+              <button class="btn" data-save-url>保存地址</button>
+              <button class="btn" data-fetch>拉取模型列表</button>
+            </div>
+            <div class="models-box "  >
+              <div class="models-title">使用模型（示例名称，正式版实时拉取；勾选即保存，聊天页立即生效）</div>
+              <div class="model-options">
+                <label><input type="checkbox" checked />gpt-6.1-terra</label>
+                <label><input type="checkbox" />gpt-6.1-terra-mini</label>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel panel-pad provider-card">
+            <div class="provider-head">
+              <h3><span class="provider-dot gemini"></span>Gemini <span class="badge success">已配置</span></h3>
+              <span class="spacer"></span>
+              <label class="switch"><input type="checkbox" checked /><span class="track"></span>参与回答</label>
+            </div>
+            <div class="key-row">
+              <input class="input" type="password" data-key-input placeholder="输入新密钥可更换（保存后不会回显）" />
+              <button class="btn btn-primary" data-save-key>保存密钥</button>
+              <button class="btn" data-test>测试连接</button>
+              <span class="test-result"></span>
+            </div>
+            <div class="url-row">
+              <div class="field">
+                <label>接口地址</label>
+                <input class="input" value="https://generativelanguage.googleapis.com/v1beta/openai" />
+                <div class="hint">使用 OpenAI 兼容协议，便于统一适配。</div>
+              </div>
+              <button class="btn" data-save-url>保存地址</button>
+              <button class="btn" data-fetch>拉取模型列表</button>
+            </div>
+            <div class="models-box">
+              <div class="models-title">使用模型（示例名称，正式版实时拉取；勾选即保存，聊天页立即生效）</div>
+              <div class="model-options">
+                <label><input type="checkbox" checked />gemini-3.8-flash</label>
+                <label><input type="checkbox" />gemini-3.8-pro</label>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel panel-pad provider-card">
+            <div class="provider-head">
+              <h3><span class="provider-dot deepseek"></span>DeepSeek <span class="badge success">已配置</span></h3>
+              <span class="spacer"></span>
+              <label class="switch"><input type="checkbox" checked /><span class="track"></span>参与回答</label>
+            </div>
+            <div class="key-row">
+              <input class="input" type="password" data-key-input placeholder="输入新密钥可更换（保存后不会回显）" />
+              <button class="btn btn-primary" data-save-key>保存密钥</button>
+              <button class="btn" data-test>测试连接</button>
+              <span class="test-result"></span>
+            </div>
+            <div class="url-row">
+              <div class="field">
+                <label>接口地址</label>
+                <input class="input" value="https://api.deepseek.com/v1" />
+                <div class="hint">国内平台，通常无需中转。</div>
+              </div>
+              <button class="btn" data-save-url>保存地址</button>
+              <button class="btn" data-fetch>拉取模型列表</button>
+            </div>
+            <div class="models-box">
+              <div class="models-title">使用模型（示例名称，正式版实时拉取；勾选即保存，聊天页立即生效）</div>
+              <div class="model-options">
+                <label><input type="checkbox" checked />deepseek-flash</label>
+                <label><input type="checkbox" />deepseek-v4-pro</label>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel panel-pad provider-card">
+            <div class="provider-head">
+              <h3><span class="provider-dot kimi"></span>Kimi <span class="badge success">已配置</span></h3>
+              <span class="spacer"></span>
+              <label class="switch"><input type="checkbox" checked /><span class="track"></span>参与回答</label>
+            </div>
+            <div class="key-row">
+              <input class="input" type="password" data-key-input placeholder="输入新密钥可更换（保存后不会回显）" />
+              <button class="btn btn-primary" data-save-key>保存密钥</button>
+              <button class="btn" data-test>测试连接</button>
+              <span class="test-result"></span>
+            </div>
+            <div class="url-row">
+              <div class="field">
+                <label>接口地址</label>
+                <input class="input" value="https://api.moonshot.cn/v1" />
+                <div class="hint">国内平台，通常无需中转。</div>
+              </div>
+              <button class="btn" data-save-url>保存地址</button>
+              <button class="btn" data-fetch>拉取模型列表</button>
+            </div>
+            <div class="models-box">
+              <div class="models-title">使用模型（示例名称，正式版实时拉取；勾选即保存，聊天页立即生效）</div>
+              <div class="model-options">
+                <label><input type="checkbox" checked />kimi-k3</label>
+                <label><input type="checkbox" />kimi-k3.1-pro</label>
+                <label><input type="checkbox" />kimi-k3.1-pro-highspeed</label>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel panel-pad provider-card">
+            <div class="provider-head">
+              <h3><span class="provider-dot anthropic"></span>Anthropic <span class="badge success">已配置</span></h3>
+              <span class="spacer"></span>
+              <label class="switch"><input type="checkbox" checked /><span class="track"></span>参与回答</label>
+            </div>
+            <div class="key-row">
+              <input class="input" type="password" data-key-input placeholder="输入新密钥可更换（保存后不会回显）" />
+              <button class="btn btn-primary" data-save-key>保存密钥</button>
+              <button class="btn" data-test>测试连接</button>
+              <span class="test-result"></span>
+            </div>
+            <div class="url-row">
+              <div class="field">
+                <label>接口地址</label>
+                <input class="input" value="https://api.anthropic.com/v1" />
+                <div class="hint">Anthropic 原生协议，由服务器统一适配。</div>
+              </div>
+              <button class="btn" data-save-url>保存地址</button>
+              <button class="btn" data-fetch>拉取模型列表</button>
+            </div>
+            <div class="models-box">
+              <div class="models-title">使用模型（示例名称，正式版实时拉取；勾选即保存，聊天页立即生效）</div>
+              <div class="model-options">
+                <label><input type="checkbox" checked />claude-opus-5-5</label>
+                <label><input type="checkbox" />claude-sonnet-5</label>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 小秘书设置 -->
+        <section class="settings-section" id="section-secretary">
+          <div class="panel panel-pad">
+            <h2 class="panel-title">👩🏻‍💼 小秘书设置</h2>
+            <p class="muted small">
+              选择用于生成会议纪要的「总结模型」。它只负责通读五家的全部回答并提炼纪要，不会分别向五家再问一遍。
+              只有点击「分析总结」时才调用一次，平时零费用。
+            </p>
+
+            <label class="radio-card selected">
+              <input type="radio" name="summaryModel" checked />
+              <div class="rc-main">
+                <strong>DeepSeek · deepseek-flash</strong>
+                <small>推荐 · 长文本能力强、单次成本低</small>
+              </div>
+              <span class="badge success">当前</span>
+            </label>
+            <label class="radio-card">
+              <input type="radio" name="summaryModel" />
+              <div class="rc-main">
+                <strong>Gemini · gemini-3.8-flash</strong>
+                <small>长上下文，适合超长会议记录</small>
+              </div>
+            </label>
+            <label class="radio-card">
+              <input type="radio" name="summaryModel" />
+              <div class="rc-main">
+                <strong>ChatGPT · gpt-6.1-terra</strong>
+                <small>结构化表达稳定，成本略高</small>
+              </div>
+            </label>
+            <label class="radio-card">
+              <input type="radio" name="summaryModel" />
+              <div class="rc-main">
+                <strong>Kimi · kimi-k3</strong>
+                <small>中文归纳自然，适合中文会议</small>
+              </div>
+            </label>
+
+            <div class="flex gap-8 mt-12" style="align-items: center;">
+              <button class="btn btn-primary" id="saveSecretary">保存设置</button>
+              <span class="hint mb-0">纪要会按版本保存，可随时查看第 1 次、第 2 次……</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 用量统计 -->
+        <section class="settings-section" id="section-usage">
+          <div class="panel panel-pad">
+            <div class="provider-head">
+              <h3>📊 用量统计</h3>
+              <span class="spacer"></span>
+              <select class="select" style="width: 120px;">
+                <option>2026-12</option>
+                <option>2026-11</option>
+              </select>
+              <button class="btn" id="priceBtn">价格设置</button>
+            </div>
+
+            <div class="usage-summary">
+              <div class="stat-card"><small>本月 tokens</small><strong>16,040</strong></div>
+              <div class="stat-card"><small>预计花费</small><strong>¥0.20</strong></div>
+              <div class="stat-card"><small>参与模型</small><strong>5</strong></div>
+            </div>
+
+            <div class="table-wrap">
+              <table class="data usage-table">
+                <thead>
+                  <tr>
+                    <th>模型 \ 日期</th>
+                    <th>26</th><th>27</th><th>28</th><th>29</th><th>30</th>
+                    <th>合计</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><span class="provider-dot openai"></span> ChatGPT · gpt-6.1-terra</td>
+                    <td class="cell">—</td><td class="cell">—</td><td class="cell">—</td><td class="cell">—</td>
+                    <td class="cell">3,615<br /><span class="cost">¥0.08</span></td>
+                    <td class="cell">3,615<br /><span class="cost">¥0.08</span></td>
+                  </tr>
+                  <tr>
+                    <td><span class="provider-dot gemini"></span> Gemini · gemini-3.8-flash</td>
+                    <td class="cell">—</td><td class="cell">—</td><td class="cell">—</td><td class="cell">—</td>
+                    <td class="cell">3,600<br /><span class="cost">¥0.04</span></td>
+                    <td class="cell">3,600<br /><span class="cost">¥0.04</span></td>
+                  </tr>
+                  <tr>
+                    <td><span class="provider-dot deepseek"></span> DeepSeek · deepseek-flash</td>
+                    <td class="cell">—</td><td class="cell">—</td><td class="cell">—</td><td class="cell">—</td>
+                    <td class="cell">3,372<br /><span class="cost">¥0.009</span></td>
+                    <td class="cell">3,372<br /><span class="cost">¥0.009</span></td>
+                  </tr>
+                  <tr>
+                    <td><span class="provider-dot kimi"></span> Kimi · kimi-k3</td>
+                    <td class="cell">261<br /><span class="cost">¥0.005</span></td>
+                    <td class="cell">—</td><td class="cell">—</td><td class="cell">—</td><td class="cell">—</td>
+                    <td class="cell">261<br /><span class="cost">¥0.005</span></td>
+                  </tr>
+                  <tr>
+                    <td><span class="provider-dot anthropic"></span> Anthropic · claude-opus-5-5</td>
+                    <td class="cell">—</td><td class="cell">—</td><td class="cell">—</td><td class="cell">—</td>
+                    <td class="cell">5,192<br /><span class="cost">¥0.016</span></td>
+                    <td class="cell">5,192<br /><span class="cost">¥0.016</span></td>
+                  </tr>
+                  <tr>
+                    <td><strong>合计</strong></td>
+                    <td class="cell">261</td><td class="cell">—</td><td class="cell">—</td><td class="cell">—</td>
+                    <td class="cell">15,779</td>
+                    <td class="cell"><strong>16,040<br />¥0.20</strong></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <p class="hint">本月共 16,040 tokens，预计花费 ¥0.20。数据保留最近 90 天；按北京时间自然日/自然月统计；费用为预估值，实际以平台账单为准。</p>
+          </div>
+        </section>
+
+        <!-- 用户管理 -->
+        <section class="settings-section" id="section-users">
+          <div class="panel panel-pad">
+            <div class="provider-head">
+              <h3>👥 用户管理</h3>
+              <span class="spacer"></span>
+              <button class="btn btn-primary" id="addUserBtn">＋ 新增用户</button>
+            </div>
+
+            <div class="table-wrap">
+              <table class="data">
+                <thead>
+                  <tr>
+                    <th>用户名</th>
+                    <th>角色 / 状态</th>
+                    <th>创建时间</th>
+                    <th>最近登录</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody id="userRows">
+                  <tr>
+                    <td><strong>applefly1234@outlook.com</strong></td>
+                    <td><span class="badge primary">超级管理员</span> <span class="badge success status-badge">启用</span></td>
+                    <td class="muted">2026/11/30</td>
+                    <td class="muted">2026/12/01 09:05</td>
+                    <td><button class="link-btn admin-password">修改密码</button></td>
+                  </tr>
+                  <tr>
+                    <td><strong>产品小林</strong></td>
+                    <td><span class="badge">普通用户</span> <span class="badge success status-badge">启用</span></td>
+                    <td class="muted">2026/11/30</td>
+                    <td class="muted">2026/12/01 08:40</td>
+                    <td>
+                      <div class="row-actions">
+                        <button class="link-btn edit-user">编辑</button>
+                        <button class="link-btn toggle-user">停用</button>
+                        <button class="link-btn link-danger delete-user">删除</button>
+                      </div>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><strong>测试账号</strong></td>
+                    <td><span class="badge">普通用户</span> <span class="badge danger status-badge">停用</span></td>
+                    <td class="muted">2026/11/29</td>
+                    <td class="muted">2026/11/29 18:12</td>
+                    <td>
+                      <div class="row-actions">
+                        <button class="link-btn edit-user">编辑</button>
+                        <button class="link-btn toggle-user">启用</button>
+                        <button class="link-btn link-danger delete-user">删除</button>
+                      </div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <p class="hint">用户名支持中文、英文、数字、下划线；密码最短 8 位。超级管理员不可删除或停用自身，只能修改自己的密码。删除普通账号需先停用，再二次确认彻底删除。</p>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <!-- 价格设置 -->
+  <div class="modal-mask" id="priceModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>价格设置</h3>
+        <span class="spacer"></span>
+        <button class="icon-btn" data-close="priceModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted small">按「每百万 tokens」填写人民币单价；未填写价格的模型只显示 token，不显示费用。</p>
+        <div class="field"><label>ChatGPT · gpt-6.1-terra</label><div class="key-row"><input class="input" placeholder="输入单价 ¥" /><input class="input" placeholder="输出单价 ¥" /></div></div>
+        <div class="field"><label>Gemini · gemini-3.8-flash</label><div class="key-row"><input class="input" placeholder="输入单价 ¥" /><input class="input" placeholder="输出单价 ¥" /></div></div>
+        <div class="field"><label>DeepSeek · deepseek-flash</label><div class="key-row"><input class="input" placeholder="输入单价 ¥" /><input class="input" placeholder="输出单价 ¥" /></div></div>
+        <div class="field"><label>Kimi · kimi-k3</label><div class="key-row"><input class="input" placeholder="输入单价 ¥" /><input class="input" placeholder="输出单价 ¥" /></div></div>
+        <div class="field mb-0"><label>Anthropic · claude-opus-5-5</label><div class="key-row"><input class="input" placeholder="输入单价 ¥" /><input class="input" placeholder="输出单价 ¥" /></div></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" data-close="priceModal">取消</button>
+        <button class="btn btn-primary" id="priceSave">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 新增用户 -->
+  <div class="modal-mask" id="addUserModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>新增用户</h3>
+        <span class="spacer"></span>
+        <button class="icon-btn" data-close="addUserModal">✕</button>
+      </div>
+      <form id="addUserForm">
+        <div class="modal-body">
+          <div class="field">
+            <label>用户名</label>
+            <input class="input" id="newUsername" placeholder="中文、英文、数字、下划线，2~30 位" />
+          </div>
+          <div class="field">
+            <label>初始密码</label>
+            <input class="input" id="newUserPass" type="password" placeholder="最短 8 位" />
+          </div>
+          <div class="hint">新用户只能使用聊天、附件、自己历史与小秘书，看不到任何设置菜单。</div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn" data-close="addUserModal">取消</button>
+          <button type="submit" class="btn btn-primary">创建用户</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="modal-mask" id="confirmModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="confirmTitle">确认操作</h3>
+        <span class="spacer"></span>
+        <button class="icon-btn" data-close="confirmModal">✕</button>
+      </div>
+      <div class="modal-body"><p id="confirmText" class="mb-0"></p></div>
+      <div class="modal-foot">
+        <button class="btn" data-close="confirmModal">取消</button>
+        <button class="btn btn-danger" id="confirmOk">确认</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>历史对话 · AI 并行对话平台（原型）</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="assets/styles.css" />
+</head>
+<body id="historyPage">
+  <header class="topbar">
+    <a class="btn btn-ghost btn-sm" href="chat.html">← 返回聊天</a>
+    <span class="conv-title">历史对话</span>
+    <div class="topbar-right">
+      <a class="btn btn-ghost btn-sm" href="trash.html">🗑 回收站</a>
+      <div class="avatar">我</div>
+    </div>
+  </header>
+
+  <main class="page">
+    <div class="page-head">
+      <div>
+        <h1>历史对话</h1>
+        <div class="sub">只显示当前账号自己的对话，按最后更新时间倒序排列</div>
+      </div>
+      <span class="spacer"></span>
+      <a class="btn btn-primary" href="chat.html">＋ 新建对话</a>
+    </div>
+
+    <div class="list-toolbar">
+      <div class="search">
+        <input class="input" id="historySearch" placeholder="按标题搜索对话…" />
+      </div>
+      <span class="badge">全部对话</span>
+      <span class="badge primary">共 5 条</span>
+    </div>
+
+    <section class="panel">
+      <div class="conv-list" id="historyRows">
+        <div class="conv-row">
+          <div class="conv-main">
+            <strong class="conv-title-text">多 AI 并行对话平台第一版功能讨论</strong>
+            <small>最后更新 2026/12/01 09:12</small>
+          </div>
+          <div class="conv-meta">
+            <span>6 条消息</span>
+            <span>5 个模型</span>
+            <span>有 1 次纪要</span>
+          </div>
+          <div class="row-actions">
+            <a class="link-btn" href="chat.html">打开</a>
+            <button class="link-btn rename-btn">重命名</button>
+            <button class="link-btn export-conv-btn">导出</button>
+            <button class="link-btn link-danger delete-conv-btn">删除</button>
+          </div>
+        </div>
+
+        <div class="conv-row">
+          <div class="conv-main">
+            <strong class="conv-title-text">Neon 还是 Supabase：后端方案对比</strong>
+            <small>最后更新 2026/11/30 22:41</small>
+          </div>
+          <div class="conv-meta">
+            <span>10 条消息</span>
+            <span>5 个模型</span>
+            <span>有 2 次纪要</span>
+          </div>
+          <div class="row-actions">
+            <a class="link-btn" href="chat.html">打开</a>
+            <button class="link-btn rename-btn">重命名</button>
+            <button class="link-btn export-conv-btn">导出</button>
+            <button class="link-btn link-danger delete-conv-btn">删除</button>
+          </div>
+        </div>
+
+        <div class="conv-row">
+          <div class="conv-main">
+            <strong class="conv-title-text">五家模型的月费与免费额度摸底</strong>
+            <small>最后更新 2026/11/30 16:08</small>
+          </div>
+          <div class="conv-meta">
+            <span>8 条消息</span>
+            <span>4 个模型</span>
+            <span>无纪要</span>
+          </div>
+          <div class="row-actions">
+            <a class="link-btn" href="chat.html">打开</a>
+            <button class="link-btn rename-btn">重命名</button>
+            <button class="link-btn export-conv-btn">导出</button>
+            <button class="link-btn link-danger delete-conv-btn">删除</button>
+          </div>
+        </div>
+
+        <div class="conv-row">
+          <div class="conv-main">
+            <strong class="conv-title-text">网站首页文案与品牌名候选</strong>
+            <small>最后更新 2026/11/29 20:15</small>
+          </div>
+          <div class="conv-meta">
+            <span>4 条消息</span>
+            <span>5 个模型</span>
+            <span>无纪要</span>
+          </div>
+          <div class="row-actions">
+            <a class="link-btn" href="chat.html">打开</a>
+            <button class="link-btn rename-btn">重命名</button>
+            <button class="link-btn export-conv-btn">导出</button>
+            <button class="link-btn link-danger delete-conv-btn">删除</button>
+          </div>
+        </div>
+
+        <div class="conv-row">
+          <div class="conv-main">
+            <strong class="conv-title-text">附件解析：扫描版 PDF 怎么处理</strong>
+            <small>最后更新 2026/11/28 11:02</small>
+          </div>
+          <div class="conv-meta">
+            <span>3 条消息</span>
+            <span>3 个模型</span>
+            <span>无纪要</span>
+          </div>
+          <div class="row-actions">
+            <a class="link-btn" href="chat.html">打开</a>
+            <button class="link-btn rename-btn">重命名</button>
+            <button class="link-btn export-conv-btn">导出</button>
+            <button class="link-btn link-danger delete-conv-btn">删除</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="pager">
+      <button class="page-pill">‹</button>
+      <button class="page-pill active">1</button>
+      <button class="page-pill">2</button>
+      <button class="page-pill">›</button>
+      <span class="muted small">共 5 条</span>
+    </div>
+  </main>
+
+  <div class="modal-mask" id="renameModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>重命名对话</h3>
+        <span class="spacer"></span>
+        <button class="icon-btn" data-close="renameModal">✕</button>
+      </div>
+      <form id="renameForm">
+        <div class="modal-body">
+          <div class="field">
+            <label>对话标题</label>
+            <input class="input" id="renameInput" maxlength="60" />
+            <div class="hint">最多 60 个字，便于以后在历史中查找。</div>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn" data-close="renameModal">取消</button>
+          <button type="submit" class="btn btn-primary">保存</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="modal-mask" id="confirmModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="confirmTitle">确认操作</h3>
+        <span class="spacer"></span>
+        <button class="icon-btn" data-close="confirmModal">✕</button>
+      </div>
+      <div class="modal-body"><p id="confirmText" class="mb-0"></p></div>
+      <div class="modal-foot">
+        <button class="btn" data-close="confirmModal">取消</button>
+        <button class="btn btn-danger" id="confirmOk">确认</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/app.js"></script>
+</body>
+</html>

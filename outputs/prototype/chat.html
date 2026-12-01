@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>聊天 · AI 并行对话平台（原型）</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="assets/styles.css" />
+</head>
+<body>
+  <div class="chat-page" id="chatPage">
+    <header class="topbar">
+      <button class="new-btn" id="newConvBtn">＋ 新建</button>
+      <span class="conv-title">多 AI 并行对话平台第一版功能讨论</span>
+      <span class="conv-time">12/01 09:12</span>
+      <div class="topbar-right">
+        <div class="dropdown-wrap">
+          <button class="icon-btn" data-dropdown="topMenu" aria-label="菜单">⋯</button>
+          <div class="dropdown" id="topMenu">
+            <a href="settings.html">⚙ 设置</a>
+            <a href="trash.html">🗑 回收站</a>
+            <button data-action="export">⇩ 导出当前对话</button>
+            <button data-action="delete">✕ 删除当前对话</button>
+            <div class="sep"></div>
+            <button data-action="password">🔒 修改密码</button>
+            <a href="index.html">↩ 退出登录</a>
+          </div>
+        </div>
+        <div class="avatar" title="超级管理员">我</div>
+      </div>
+    </header>
+
+    <main class="chat-main" id="chatMain">
+      <div class="user-row">
+        <div class="user-bubble">
+          我们准备做一个多 AI 并行对话的内部工具，一次提问同时发给五个模型，并排对比回答。第一版应该先做哪些功能？怎样安排优先级比较稳妥？
+        </div>
+      </div>
+
+      <div class="cards-scroll">
+        <section class="cards">
+          <article class="ai-card narrow">
+            <header class="ai-head">
+              <span class="provider-dot openai"></span>
+              <span class="ai-name">ChatGPT</span>
+              <span class="model-tag">gpt-6.1-terra</span>
+              <button class="expand-btn" data-expand title="放大查看" aria-label="放大查看">
+                <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M4.5 1.5H1.5V4.5M7.5 1.5H10.5V4.5M4.5 10.5H1.5V7.5M7.5 10.5H10.5V7.5"/></svg>
+              </button>
+            </header>
+            <div class="ai-body md-content">
+              <script type="text/markdown" class="md-source"># 建议先聚焦三件事
+
+把第一版的范围收紧，先把核心跑通：
+
+1. **一问多发**：五个模型并排显示、逐字输出。
+2. **服务端密钥**：密钥只存服务器，页面只显示「已配置」。
+3. **用量可见**：按模型、按天统计 token 与预估费用。
+
+> 附件和小秘书不是第一优先级，可以放第二版，避免第一版范围过大、迟迟上不了线。
+
+**一句话：先保证并行对话跑通、成本可控。**</script>
+            </div>
+            <footer class="ai-foot">
+              <span><span class="status-dot"></span>已完成</span>
+              <span class="spacer"></span>
+              <span>2,480 tokens · ¥0.02</span>
+              <button class="link-btn copy-btn">复制</button>
+            </footer>
+          </article>
+
+          <article class="ai-card narrow">
+            <header class="ai-head">
+              <span class="provider-dot gemini"></span>
+              <span class="ai-name">Gemini</span>
+              <span class="model-tag">gemini-3.8-flash</span>
+              <button class="expand-btn" data-expand title="放大查看" aria-label="放大查看">
+                <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M4.5 1.5H1.5V4.5M7.5 1.5H10.5V4.5M4.5 10.5H1.5V7.5M7.5 10.5H10.5V7.5"/></svg>
+              </button>
+            </header>
+            <div class="ai-body md-content">
+              <script type="text/markdown" class="md-source"># 最小可用闭环
+
+我会把第一版拆成一个**最小可用闭环**：
+
+- 登录与用户管理
+- 五家模型并排对话
+- 历史对话与导出
+
+## 补充建议
+
+| 功能 | 建议 | 理由 |
+| --- | --- | --- |
+| 附件解析 | 第一版就做 | 图片与文档是高频需求 |
+| 手机端 | 同步适配 | 避免后期返工 |
+| 公开注册 | 不做 | 内部工具，账号由管理员创建 |
+
+附件解析成本其实不高，建议第一版一并把**图片和文档**做掉；手机端也要能正常使用。</script>
+            </div>
+            <footer class="ai-foot">
+              <span><span class="status-dot"></span>已完成</span>
+              <span class="spacer"></span>
+              <span>2,310 tokens · ¥0.01</span>
+              <button class="link-btn copy-btn">复制</button>
+            </footer>
+          </article>
+
+          <article class="ai-card narrow">
+            <header class="ai-head">
+              <span class="provider-dot deepseek"></span>
+              <span class="ai-name">DeepSeek</span>
+              <span class="model-tag">deepseek-flash</span>
+              <button class="expand-btn" data-expand title="放大查看" aria-label="放大查看">
+                <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M4.5 1.5H1.5V4.5M7.5 1.5H10.5V4.5M4.5 10.5H1.5V7.5M7.5 10.5H10.5V7.5"/></svg>
+              </button>
+            </header>
+            <div class="ai-body md-content">
+              <script type="text/markdown" class="md-source"># 核心功能优先
+
+核心功能优先：**并行对话 + 历史 + 会议纪要**。
+
+## 密钥安全是红线
+
+- 密钥加密存储、**永不回显**
+- 所有 AI 请求走服务器代理
+- 浏览器绝不直接调用平台接口
+
+`用量统计` 建议第一版就有；没有价格配置时只显示 token，设置价格后再显示预估费用。
+
+> 按钮、菜单、接口三层都要做权限校验，不能只靠隐藏菜单。</script>
+            </div>
+            <footer class="ai-foot">
+              <span><span class="status-dot"></span>已完成</span>
+              <span class="spacer"></span>
+              <span>2,060 tokens · ¥0.01</span>
+              <button class="link-btn copy-btn">复制</button>
+            </footer>
+          </article>
+
+          <article class="ai-card narrow">
+            <header class="ai-head">
+              <span class="provider-dot kimi"></span>
+              <span class="ai-name">Kimi</span>
+              <span class="model-tag">kimi-k3</span>
+              <button class="expand-btn" data-expand title="放大查看" aria-label="放大查看">
+                <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M4.5 1.5H1.5V4.5M7.5 1.5H10.5V4.5M4.5 10.5H1.5V7.5M7.5 10.5H10.5V7.5"/></svg>
+              </button>
+            </header>
+            <div class="ai-body md-content">
+              <script type="text/markdown" class="md-source"># 第一版四件事
+
+第一版建议做四件事：
+
+1. 多 AI 并行对话，**单卡失败可独立重试**
+2. 密钥配置与测试连接
+3. 小秘书：共识、分歧、下一步问题
+4. 用量统计，防止费用失控
+
+## 范围建议
+
+- 附件先支持 **图片 + PDF**
+- Word / Excel / PPT 稍后补
+- 小秘书每次只调用**一个总结模型**
+
+> 不要五家重复总结，否则费用成倍增加，还会得到五份互相矛盾的纪要。</script>
+            </div>
+            <footer class="ai-foot">
+              <span><span class="status-dot"></span>已完成</span>
+              <span class="spacer"></span>
+              <span>1,940 tokens · ¥0.01</span>
+              <button class="link-btn copy-btn">复制</button>
+            </footer>
+          </article>
+
+          <article class="ai-card narrow">
+            <header class="ai-head">
+              <span class="provider-dot anthropic"></span>
+              <span class="ai-name">Anthropic</span>
+              <span class="model-tag">claude-opus-5-5</span>
+              <button class="expand-btn" data-expand title="放大查看" aria-label="放大查看">
+                <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M4.5 1.5H1.5V4.5M7.5 1.5H10.5V4.5M4.5 10.5H1.5V7.5M7.5 10.5H10.5V7.5"/></svg>
+              </button>
+            </header>
+            <div class="ai-body md-content">
+              <script type="text/markdown" class="md-source"># 先做核心价值
+
+先做能产生价值的部分：**并行对话、历史、导出**。
+
+## 桌面优先的理由
+
+1. 五列并排对比才是这个工具的灵魂
+2. 手机端先保证能打开、能提问、能看历史
+3. 附件、小秘书属于增强功能，不要挤占上线时间
+
+密钥必须服务端保存；每个平台都应支持**修改接口地址**，方便用中转解决连通问题。
+
+---
+
+*结论：第一版宁可少做一点，也要把核心体验做扎实。*</script>
+            </div>
+            <footer class="ai-foot">
+              <span><span class="status-dot"></span>已完成</span>
+              <span class="spacer"></span>
+              <span>2,820 tokens · ¥0.03</span>
+              <button class="link-btn copy-btn">复制</button>
+            </footer>
+          </article>
+        </section>
+      </div>
+    </main>
+
+    <footer class="composer">
+      <div class="composer-inner">
+        <div class="model-chips">
+          <button class="chip on" data-chip><span class="provider-dot openai"></span>ChatGPT</button>
+          <button class="chip on" data-chip><span class="provider-dot gemini"></span>Gemini</button>
+          <button class="chip on" data-chip><span class="provider-dot deepseek"></span>DeepSeek</button>
+          <button class="chip on" data-chip><span class="provider-dot kimi"></span>Kimi</button>
+          <button class="chip on" data-chip><span class="provider-dot anthropic"></span>Anthropic</button>
+        </div>
+        <div class="composer-box">
+          <button class="plus-btn" id="attachBtn" title="添加附件">＋</button>
+          <textarea id="msgInput" rows="1" placeholder="输入消息，同时发给所有 AI……（Enter 发送，Shift+Enter 换行；可点 + 附图片 / Word / Excel / PPT / PDF）"></textarea>
+          <button class="send-btn" id="sendBtn">发送</button>
+        </div>
+        <div class="composer-hint">演示原型：发送不会真正调用 AI；正式版将并排逐字显示五家回答</div>
+      </div>
+    </footer>
+
+    <div class="secretary" id="secretary">
+      <button class="sec-avatar-btn" id="secBtn" title="小秘书">👩🏻‍💼</button>
+      <div class="sec-panel" id="secPanel">
+        <div class="sec-head">
+          <span class="sec-avatar-sm">👩🏻‍💼</span>
+          <div>
+            <strong>小秘书</strong>
+            <small>会议纪要 · 只在点击时调用</small>
+          </div>
+        </div>
+        <button class="sec-item primary" id="analyzeBtn">
+          <span>✦ 分析总结</span>
+          <small>汇总共识 · 标出分歧 · 给下一步问题</small>
+        </button>
+        <button class="sec-item disabled" id="viewSummaryBtn">
+          <span>▤ 查看已总结</span>
+          <small id="secViewSub">本会话还没有总结</small>
+        </button>
+        <button class="sec-item" id="secSettingsBtn">
+          <span>⚙ 秘书设置</span>
+          <small>模型：DeepSeek · deepseek-flash</small>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 会议纪要窗口 -->
+  <div class="modal-mask" id="summaryModal">
+    <div class="modal summary-modal">
+      <header class="summary-head">
+        <span class="sec-avatar-sm">👩🏻‍💼</span>
+        <div>
+          <strong>会议纪要</strong>
+          <small id="summarySub">正在整理第 1 次 · 读的是本会话到目前为止的全部对话</small>
+        </div>
+        <span class="spacer"></span>
+        <button class="btn btn-sm" id="summaryStop">停止</button>
+        <button class="icon-btn" data-close="summaryModal">✕</button>
+      </header>
+      <div class="summary-layout">
+        <aside class="summary-tabs" id="summaryTabs">
+          <button class="summary-tab active">
+            <strong>第 1 次</strong>
+            <small>生成中…</small>
+          </button>
+        </aside>
+        <section class="summary-content">
+          <div class="progress-card" id="summaryProgress">
+            <span class="sec-avatar-sm">👩🏻‍💼</span>
+            <h4>整理下一步问题…</h4>
+            <div class="elapsed"><span id="elapsed">0</span> 秒 · 正在通读整场讨论</div>
+            <div class="model-line">模型：DeepSeek · deepseek-flash</div>
+          </div>
+
+          <article class="minutes hidden" id="summaryMinutes">
+            <h2>第一版聚焦并行对话，密钥与成本必须先立规矩</h2>
+            <div class="minutes-meta">第 1 次总结 · 2026/12/01 09:12 · 参与：DeepSeek、ChatGPT、Anthropic、Kimi、Gemini</div>
+
+            <div class="summary-quote">
+              五家一致认为第一版的核心是「一次提问、多家并排回答」，并且都把密钥安全和成本可见视为上线前提。分歧集中在附件范围与移动端优先级：Gemini 主张附件与手机同步做，Anthropic 主张桌面五列优先、附件后置。
+            </div>
+
+            <h3>共识 <span class="badge-count">已经谈到一起的 6 条</span></h3>
+            <ol class="consensus">
+              <li>
+                <span class="num">1</span>
+                <div class="text">第一版必须具备多 AI 并行对话与逐字输出，这是产品核心价值。</div>
+                <div class="tags"><span class="tag all">五家一致</span></div>
+              </li>
+              <li>
+                <span class="num">2</span>
+                <div class="text">密钥只存服务器端，页面只显示「已配置」，所有请求走服务器代理。</div>
+                <div class="tags"><span class="tag">DeepSeek</span><span class="tag">Kimi</span><span class="tag">ChatGPT</span></div>
+              </li>
+              <li>
+                <span class="num">3</span>
+                <div class="text">用量按模型、按天统计，费用必须可见；价格未设置时只显示 token。</div>
+                <div class="tags"><span class="tag all">五家一致</span></div>
+              </li>
+              <li>
+                <span class="num">4</span>
+                <div class="text">登录与账号由管理员创建，不做公开注册，数据按用户隔离。</div>
+                <div class="tags"><span class="tag">DeepSeek</span><span class="tag">ChatGPT</span><span class="tag">Kimi</span></div>
+              </li>
+              <li>
+                <span class="num">5</span>
+                <div class="text">历史对话与导出需要第一版具备，避免有价值的内容丢失。</div>
+                <div class="tags"><span class="tag">Gemini</span><span class="tag">DeepSeek</span><span class="tag">Anthropic</span></div>
+              </li>
+              <li>
+                <span class="num">6</span>
+                <div class="text">小秘书按需调用，输出共识、分歧与下一步问题，不重复调用五家。</div>
+                <div class="tags"><span class="tag">Kimi</span><span class="tag">DeepSeek</span><span class="tag">ChatGPT</span></div>
+              </li>
+            </ol>
+
+            <h3>分歧 <span class="badge-count">2 处需要决策</span></h3>
+            <ol class="consensus divergence">
+              <li>
+                <span class="num">!</span>
+                <div class="text"><strong>附件范围：</strong>Gemini 认为图片 + 文档应第一版完成；Kimi 建议先做图片 + PDF；Anthropic 主张附件整体后置到第二版。</div>
+              </li>
+              <li>
+                <span class="num">!</span>
+                <div class="text"><strong>设备优先级：</strong>Anthropic 主张桌面五列对比优先、手机只保证可用；Gemini 主张第一版就把手机端做好。</div>
+              </li>
+            </ol>
+
+            <h3>下一步问题</h3>
+            <ol class="questions-list">
+              <li>五个平台账号是否都已开通？预计每家的月度额度是多少？</li>
+              <li>ChatGPT、Gemini、Anthropic 是否需要配置中转地址？</li>
+              <li>附件第一版先做「图片 + PDF」，还是直接覆盖 Word / Excel / PPT？</li>
+            </ol>
+
+            <h3>待办</h3>
+            <ul class="questions-list">
+              <li>本周内开通 DeepSeek 与 Kimi 账号并充值少量额度（负责人待定）。</li>
+            </ul>
+
+            <div class="minutes-footer">
+              <span>第 1 次 · 2026/12/01 09:12</span>
+              <span class="spacer"></span>
+              <button class="btn btn-sm" id="summaryCopy">复制纪要</button>
+              <button class="btn btn-sm" id="summaryAgain">再总结一次</button>
+              <button class="btn btn-sm" id="summaryDelete">删除这次</button>
+            </div>
+          </article>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- 放大查看单家回答 -->
+  <div class="modal-mask" id="expandModal">
+    <div class="modal expand-modal">
+      <div class="expand-head">
+        <span class="provider-dot openai" id="expandDot"></span>
+        <strong id="expandTitle">ChatGPT</strong>
+        <span class="model-tag" id="expandModel">gpt-6.1-terra</span>
+        <span class="spacer"></span>
+        <button class="btn btn-sm" id="expandCopy">复制全文</button>
+        <button class="btn btn-sm" data-close="expandModal">关闭</button>
+      </div>
+      <div class="expand-body md-content" id="expandBody"></div>
+      <div class="expand-foot">点击空白处或按 Esc 关闭</div>
+    </div>
+  </div>
+
+  <!-- 导出对话 -->
+  <div class="modal-mask" id="exportModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>导出当前对话</h3>
+        <span class="spacer"></span>
+        <button class="icon-btn" data-close="exportModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted small mb-0">选择导出格式，导出内容包含全部提问、五家回答与时间信息。</p>
+        <div class="radio-card mt-12" data-format="Word（.docx）">
+          <input type="radio" name="exportFormat" checked />
+          <div class="rc-main"><strong>Word 文档（.docx）</strong><small>适合继续编辑、打印与归档</small></div>
+        </div>
+        <div class="radio-card" data-format="PDF">
+          <input type="radio" name="exportFormat" />
+          <div class="rc-main"><strong>PDF</strong><small>排版固定，适合发给别人查看</small></div>
+        </div>
+        <div class="radio-card" data-format="纯文本（Markdown）">
+          <input type="radio" name="exportFormat" />
+          <div class="rc-main"><strong>纯文本（Markdown）</strong><small>体积小，方便复制与二次整理</small></div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" data-close="exportModal">取消</button>
+        <button class="btn btn-primary" id="exportConfirm">导出</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 修改密码 -->
+  <div class="modal-mask" id="passwordModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>修改密码</h3>
+        <span class="spacer"></span>
+        <button class="icon-btn" data-close="passwordModal">✕</button>
+      </div>
+      <form id="passwordForm">
+        <div class="modal-body">
+          <div class="field"><label>旧密码</label><input class="input" type="password" id="oldPass" placeholder="请输入当前密码" /></div>
+          <div class="field"><label>新密码</label><input class="input" type="password" id="newPass" placeholder="最短 8 位" /></div>
+          <div class="field"><label>确认新密码</label><input class="input" type="password" id="confirmPass" placeholder="再次输入新密码" /></div>
+          <div class="hint">修改成功后需要重新登录。</div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn" data-close="passwordModal">取消</button>
+          <button type="submit" class="btn btn-primary">保存</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 通用确认框 -->
+  <div class="modal-mask" id="confirmModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="confirmTitle">确认操作</h3>
+        <span class="spacer"></span>
+        <button class="icon-btn" data-close="confirmModal">✕</button>
+      </div>
+      <div class="modal-body"><p id="confirmText" class="mb-0"></p></div>
+      <div class="modal-foot">
+        <button class="btn" data-close="confirmModal">取消</button>
+        <button class="btn btn-danger" id="confirmOk">确认</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/marked.umd.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

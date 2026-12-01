@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>登录 · AI 并行对话平台（原型）</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="assets/styles.css" />
+</head>
+<body>
+  <main class="login-page">
+    <section class="login-card">
+      <div class="login-logo">AI</div>
+      <h1>AI 并行对话平台</h1>
+      <p class="sub">内部工作台 · 一次提问，五个 AI 并排回答</p>
+
+      <form id="loginForm" autocomplete="off">
+        <div class="field">
+          <label>用户名</label>
+          <input class="input" id="loginUser" placeholder="请输入用户名" />
+        </div>
+        <div class="field">
+          <label>密码</label>
+          <input class="input" id="loginPass" type="password" placeholder="请输入密码" />
+        </div>
+        <button class="btn btn-primary" type="submit">登 录</button>
+      </form>
+
+      <p class="login-note">演示原型：输入任意用户名和密码即可进入</p>
+      <p class="login-note">本网站不开放注册，账号由超级管理员统一创建</p>
+    </section>
+  </main>
+  <script src="assets/app.js"></script>
+</body>
+</html>
