@@ -67,6 +67,7 @@ interface ChatTurn {
     sizeBytes: number
     status: 'ok' | 'failed'
     error?: string | null
+    previewUrl?: string
   }>
   models: Model[]
 }
@@ -81,6 +82,7 @@ interface PendingAttachment {
   text: string
   error: string
   elapsedSeconds: number
+  previewUrl?: string
 }
 
 interface ChatSession {
@@ -459,7 +461,10 @@ async function handleAttachmentSelection(event: Event) {
       status: 'parsing',
       text: '',
       error: '',
-      elapsedSeconds: 0
+      elapsedSeconds: 0,
+      previewUrl: file.type.startsWith('image/')
+        ? URL.createObjectURL(file)
+        : undefined
     })
   }
   pendingAttachments.value.push(...accepted)
@@ -471,9 +476,9 @@ function chooseAttachments() {
 }
 
 function removePendingAttachment(id: string) {
-  pendingAttachments.value = pendingAttachments.value.filter(
-    (attachment) => attachment.id !== id
-  )
+  const target = pendingAttachments.value.find((attachment) => attachment.id === id)
+  if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl)
+  pendingAttachments.value = pendingAttachments.value.filter((attachment) => attachment.id !== id)
 }
 
 const secPanel = ref(false)
@@ -628,12 +633,15 @@ async function send() {
   const turn: ChatTurn = {
     key: turnKey,
     question,
-    attachments: attachments.map(({ fileName, mimeType, sizeBytes, status }) => ({
-      fileName,
-      mimeType,
-      sizeBytes,
-      status
-    })),
+    attachments: attachments.map(
+      ({ fileName, mimeType, sizeBytes, status }, index) => ({
+        fileName,
+        mimeType,
+        sizeBytes,
+        status,
+        previewUrl: pendingAttachments.value[index]?.previewUrl
+      })
+    ),
     models: participantTemplates.value.map((template) => modelForTurn(template, turnKey))
   }
   session.turns.push(turn)
@@ -743,6 +751,11 @@ function switchSession(key: string) {
 function closeSession(key: string) {
   const index = sessions.value.findIndex((session) => session.key === key)
   if (index < 0) return
+  for (const turn of sessions.value[index]!.turns) {
+    for (const attachment of turn.attachments) {
+      if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl)
+    }
+  }
   streamControllers.get(key)?.abort()
   streamControllers.delete(key)
   sessions.value.splice(index, 1)
@@ -1067,6 +1080,14 @@ function statusText(model: Model) {
         <section v-for="turn in turns" :key="turn.key" class="turn-block">
           <div class="user-row">
             <div class="user-message-col">
+              <div v-if="turn.attachments.some((item) => item.previewUrl)" class="user-image-grid">
+                <img
+                  v-for="attachment in turn.attachments.filter((item) => item.previewUrl)"
+                  :key="`${attachment.fileName}-preview`"
+                  :src="attachment.previewUrl"
+                  :alt="attachment.fileName"
+                />
+              </div>
               <div class="user-bubble">{{ turn.question }}</div>
               <div v-if="turn.attachments.length" class="user-attachments">
                 <span v-for="attachment in turn.attachments" :key="attachment.fileName">
@@ -1157,7 +1178,13 @@ function statusText(model: Model) {
           :key="attachment.id"
           :class="['attachment-chip', attachment.status]"
         >
-          <b>▧</b>
+          <img
+            v-if="attachment.previewUrl"
+            class="attachment-thumb"
+            :src="attachment.previewUrl"
+            :alt="attachment.fileName"
+          />
+          <b v-else>▧</b>
           <span class="attachment-name">{{ attachment.fileName }}</span>
           <small v-if="attachment.status === 'parsing'">转换中 {{ attachment.elapsedSeconds }} 秒…</small>
           <small v-else-if="attachment.status === 'failed'">{{ attachment.error }}</small>
@@ -1524,6 +1551,24 @@ function statusText(model: Model) {
   box-shadow: 0 2px 8px rgba(45, 91, 58, 0.05);
 }
 
+.user-image-grid {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 7px;
+  max-width: min(720px, 100%);
+}
+
+.user-image-grid img {
+  display: block;
+  max-width: min(320px, 70vw);
+  max-height: 260px;
+  border-radius: 12px;
+  object-fit: contain;
+  background: #fff;
+  border: 1px solid #d5e7da;
+}
+
 .user-attachments {
   display: flex;
   flex-wrap: wrap;
@@ -1797,6 +1842,14 @@ function statusText(model: Model) {
 .attachment-chip b {
   color: var(--primary);
   font-weight: 500;
+}
+
+.attachment-thumb {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  border-radius: 5px;
+  object-fit: cover;
 }
 
 .attachment-name {
