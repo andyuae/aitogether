@@ -147,6 +147,7 @@ interface ChatParticipant {
   protocol: "openai" | "anthropic";
   apiKey: string;
   modelId: string;
+  supportsVision: boolean;
   inputPrice: number;
   outputPrice: number;
 }
@@ -157,7 +158,12 @@ interface StreamTarget extends ChatParticipant {
 
 interface ChatMessage {
   role: "user" | "assistant";
-  content: string;
+  content:
+    | string
+    | Array<
+        | { type: "text"; text: string }
+        | { type: "image_url"; image_url: { url: string } }
+      >;
 }
 
 interface IncomingAttachment {
@@ -165,6 +171,7 @@ interface IncomingAttachment {
   mimeType?: string;
   sizeBytes?: number;
   text?: string;
+  dataUrl?: string;
   status?: "ok" | "failed";
   error?: string;
 }
@@ -194,6 +201,17 @@ function providerProtocol(key: ProviderKey, baseUrl: string): "openai" | "anthro
     : "openai";
 }
 
+function modelSupportsVision(key: ProviderKey, modelId: string, configured = false) {
+  if (configured) return true;
+  const id = modelId.toLowerCase();
+  if (key === "openai") return /gpt-(?:4o|4\.1|4\.5|5|image)|o(?:1|3|4)-(?:vision|image)/.test(id);
+  if (key === "gemini") return id.startsWith("gemini-");
+  if (key === "deepseek") return /(?:^|[-_/])(?:vl|vision|ocr)(?:$|[-_/])/.test(id);
+  if (key === "kimi") return /(?:vision|vl|kimi-latest)/.test(id);
+  if (key === "anthropic") return /^claude-(?:3|4|sonnet|opus|haiku)/.test(id);
+  return false;
+}
+
 function mapParticipant(row: any): ChatParticipant {
   const key = row.provider_key as ProviderKey;
   const baseUrl = String(row.api_base_url || PROVIDERS[key].baseUrl);
@@ -207,6 +225,11 @@ function mapParticipant(row: any): ChatParticipant {
       Buffer.from(row.key_nonce || [])
     ),
     modelId: row.model_id,
+    supportsVision: modelSupportsVision(
+      key,
+      String(row.model_id || ""),
+      Boolean(row.supports_vision)
+    ),
     inputPrice: Number(row.input_price_per_million || 0),
     outputPrice: Number(row.output_price_per_million || 0)
   };
@@ -216,7 +239,8 @@ async function loadEnabledParticipants() {
   const result = await pool.query(
     `select p.provider_key, p.display_name, p.api_base_url,
             p.encrypted_api_key, p.key_nonce,
-            m.model_id, m.input_price_per_million, m.output_price_per_million
+            m.model_id, m.supports_vision,
+            m.input_price_per_million, m.output_price_per_million
        from app.ai_providers p
        join app.ai_models m on m.provider_id = p.id
       where p.enabled = true
@@ -247,7 +271,7 @@ async function loadRetryTarget(userId: string, messageId: string) {
   const result = await pool.query(
     `select m.id as message_id, m.conversation_id, m.turn_id, m.provider_key, m.model_id,
             p.display_name, p.api_base_url, p.encrypted_api_key, p.key_nonce,
-            am.input_price_per_million, am.output_price_per_million
+            am.supports_vision, am.input_price_per_million, am.output_price_per_million
        from app.messages m
        join app.conversations c on c.id = m.conversation_id
        join app.ai_providers p on p.provider_key = m.provider_key
@@ -453,6 +477,97 @@ function messagesForParticipant(history: any[], target: ChatParticipant): ChatMe
   return normalized;
 }
 
+function withImageParts(
+  messages: ChatMessage[],
+  images: IncomingAttachment[]
+): ChatMessage[] {
+  if (!images.length) return messages;
+  const result = messages.map((message) => ({ ...message })) as ChatMessage[];
+  const lastUserIndex = result.map((message) => message.role).lastIndexOf("user");
+  if (lastUserIndex < 0) return result;
+  const current = result[lastUserIndex];
+  const text =
+    typeof current.content === "string" ? current.content : "请分析用户上传的图片。";
+  current.content = [
+    { type: "text", text },
+    ...images
+      .filter((image) => image.dataUrl)
+      .map((image) => ({
+        type: "image_url" as const,
+        image_url: { url: image.dataUrl as string }
+      }))
+  ];
+  return result;
+}
+
+function usableInlineImages(attachments: IncomingAttachment[]) {
+  return attachments
+    .filter(
+      (attachment) =>
+        attachment.status !== "failed" &&
+        typeof attachment.dataUrl === "string" &&
+        attachment.dataUrl.length <= 2_000_000 &&
+        /^data:image\/(?:png|jpe?g|webp|gif);base64,/i.test(attachment.dataUrl)
+    )
+    .slice(0, 5);
+}
+
+function withImageDescription(
+  messages: ChatMessage[],
+  description: string
+): ChatMessage[] {
+  const result = messages.map((message) => ({ ...message })) as ChatMessage[];
+  const lastUser = [...result].reverse().find((message) => message.role === "user");
+  if (!lastUser || typeof lastUser.content !== "string") return result;
+  lastUser.content = `${lastUser.content}\n\n图片识别内容：\n${description}`;
+  return result;
+}
+
+async function describeImages(images: IncomingAttachment[]) {
+  const target = await loadVisionTarget();
+  if (!target) throw new Error("NO_VISION_MODEL");
+  const response = await fetch(`${target.baseUrl.replace(/\/$/, "")}/chat/completions`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${target.apiKey}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      model: target.modelId,
+      stream: false,
+      max_tokens: 2000,
+      messages: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: "请识别图片中的文字，并详细描述图片里的产品、品牌、外形、部件和用途。只描述能够确认的事实。"
+            },
+            ...images
+              .filter((image) => image.dataUrl)
+              .map((image) => ({
+                type: "image_url",
+                image_url: { url: image.dataUrl }
+              }))
+          ]
+        }
+      ]
+    }),
+    signal: AbortSignal.timeout(60_000)
+  });
+  if (!response.ok) throw new Error(`VISION_HTTP_${response.status}`);
+  const data = (await response.json()) as any;
+  const rawContent = data.choices?.[0]?.message?.content;
+  const content =
+    typeof rawContent === "string"
+      ? rawContent
+      : Array.isArray(rawContent)
+        ? rawContent.map((item: any) => item?.text || "").join("\n")
+        : "";
+  return normalizeExtractedText(content);
+}
+
 function estimateTokens(text: string) {
   const cjk = (text.match(/[\u3400-\u9fff]/g) || []).length;
   const other = text.replace(/[\u3400-\u9fff]/g, "").length;
@@ -597,11 +712,11 @@ async function loadVisionTarget() {
   const result = await pool.query(
     `select p.provider_key, p.display_name, p.api_base_url,
             p.encrypted_api_key, p.key_nonce,
-            m.model_id, m.input_price_per_million, m.output_price_per_million
+            m.model_id, m.supports_vision,
+            m.input_price_per_million, m.output_price_per_million
        from app.ai_providers p
        join app.ai_models m on m.provider_id = p.id
-      where p.provider_key in ('gemini', 'openai')
-        and p.enabled = true
+      where p.enabled = true
         and p.key_configured = true
         and p.encrypted_api_key is not null
         and m.enabled = true
@@ -609,10 +724,13 @@ async function loadVisionTarget() {
         case p.provider_key when 'gemini' then 1 when 'openai' then 2 else 9 end,
         m.sort_order,
         m.model_id
-      limit 1`
+      limit 20`
   );
-  const row = result.rows[0];
-  return row ? mapParticipant(row) : null;
+  return (
+    result.rows
+      .map(mapParticipant)
+      .find((participant) => participant.supportsVision) || null
+  );
 }
 
 async function parseImageWithVision(file: File) {
@@ -792,6 +910,22 @@ async function callAnthropic(
   signal: AbortSignal,
   onDelta: (text: string) => Promise<void>
 ) {
+  const anthropicMessages = messages.map((message) => {
+    if (typeof message.content === "string") return message;
+    return {
+      role: message.role,
+      content: message.content.map((part) => {
+        if (part.type === "text") return part;
+        const match = part.image_url.url.match(/^data:([^;]+);base64,(.+)$/);
+        return match
+          ? {
+              type: "image",
+              source: { type: "base64", media_type: match[1], data: match[2] }
+            }
+          : { type: "text", text: "[图片数据无法解析]" };
+      })
+    };
+  });
   const response = await fetch(`${target.baseUrl.replace(/\/$/, "")}/messages`, {
     method: "POST",
     headers: {
@@ -804,7 +938,7 @@ async function callAnthropic(
       max_tokens: 4096,
       stream: true,
       system: `${BASE_SYSTEM_PROMPT}\n\n${searchContext}`,
-      messages
+      messages: anthropicMessages
     }),
     signal
   });
@@ -1010,7 +1144,8 @@ function streamAssistantTargets(
   userId: string,
   conversationId: string,
   turnId: string,
-  targets: StreamTarget[]
+  targets: StreamTarget[],
+  attachments: IncomingAttachment[] = []
 ) {
   return streamSSE(c, async (stream) => {
     let writeQueue = Promise.resolve();
@@ -1060,6 +1195,14 @@ function streamAssistantTargets(
       message: searchError || `已获取 ${searchResults.length} 条联网结果`
     });
     const searchContext = buildSearchContext(searchResults, searchError);
+    const images = usableInlineImages(attachments);
+    let imageDescriptionPromise: Promise<string> | null = null;
+    const imageDescription = () => {
+      if (!imageDescriptionPromise) {
+        imageDescriptionPromise = describeImages(images);
+      }
+      return imageDescriptionPromise;
+    };
 
     await Promise.all(
       targets.map(async (target) => {
@@ -1070,7 +1213,21 @@ function streamAssistantTargets(
         let inputTokens = 0;
         let outputTokens = 0;
         try {
-          const messages = messagesForParticipant(history, target);
+          let messages = messagesForParticipant(history, target);
+          if (images.length) {
+            if (target.supportsVision) {
+              messages = withImageParts(messages, images);
+            } else {
+              try {
+                messages = withImageDescription(messages, await imageDescription());
+              } catch {
+                messages = withImageDescription(
+                  messages,
+                  `用户上传了 ${images.length} 张图片，但系统暂时无法完成图片识别。请明确告知用户当前无法读取图片内容，并建议用户补充文字说明。`
+                );
+              }
+            }
+          }
           const onDelta = async (delta: string) => {
             content += delta;
             await send("delta", {
@@ -1099,7 +1256,18 @@ function streamAssistantTargets(
           if (!result.content.trim()) throw new Error("AI_EMPTY_RESPONSE");
           content = result.content || content;
           inputTokens =
-            result.inputTokens || estimateTokens(messages.map((m) => m.content).join("\n"));
+            result.inputTokens ||
+            estimateTokens(
+              messages
+                .map((message) =>
+                  typeof message.content === "string"
+                    ? message.content
+                    : message.content
+                        .map((part) => (part.type === "text" ? part.text : "[图片]"))
+                        .join("\n")
+                )
+                .join("\n")
+            );
           outputTokens = result.outputTokens || estimateTokens(content);
           const usage = await finishAssistantMessage(
             userId,
@@ -1616,7 +1784,8 @@ app.post("/chat/stream", async (c) => {
       user.id,
       turn.conversationId,
       turn.turnId,
-      turn.assistants
+      turn.assistants,
+      Array.isArray(body.attachments) ? body.attachments : []
     );
   } catch (error) {
     if (error instanceof ChatRequestError) {
@@ -1629,7 +1798,7 @@ app.post("/chat/stream", async (c) => {
 app.post("/chat/retry", async (c) => {
   const user = await requireUser(c);
   if (!user) return c.json({ message: "未登录或账号已停用" }, 401);
-  let body: { messageId?: string };
+  let body: { messageId?: string; attachments?: IncomingAttachment[] };
   try {
     body = await c.req.json();
   } catch {
@@ -1649,7 +1818,8 @@ app.post("/chat/retry", async (c) => {
       user.id,
       retry.conversationId,
       retry.turnId,
-      [retry.target]
+      [retry.target],
+      Array.isArray(body.attachments) ? body.attachments : []
     );
   } catch (error) {
     if (error instanceof ChatRequestError) {

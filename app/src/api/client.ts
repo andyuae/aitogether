@@ -155,6 +155,7 @@ export interface ChatAttachmentPayload {
   mimeType: string
   sizeBytes: number
   text?: string
+  dataUrl?: string
   status: 'ok' | 'failed'
   error?: string
 }
@@ -310,8 +311,9 @@ export function streamChatTurn(
 
 export function retryChatMessage(
   messageId: string,
+  attachments: ChatAttachmentPayload[] = [],
   handlers: ChatStreamHandlers,
   signal?: AbortSignal
 ) {
-  return streamSse('/chat/retry', { messageId }, handlers, signal)
+  return streamSse('/chat/retry', { messageId, attachments }, handlers, signal)
 }

@@ -67,6 +67,7 @@ interface ChatTurn {
     sizeBytes: number
     status: 'ok' | 'failed'
     error?: string | null
+    dataUrl?: string
     previewUrl?: string
   }>
   models: Model[]
@@ -80,6 +81,7 @@ interface PendingAttachment {
   sizeBytes: number
   status: 'parsing' | 'ready' | 'failed'
   text: string
+  dataUrl: string
   error: string
   elapsedSeconds: number
   previewUrl?: string
@@ -401,6 +403,49 @@ async function spreadsheetText(file: File) {
   return lines.join('\n').slice(0, 60_000)
 }
 
+async function prepareImageDataUrl(file: File) {
+  const sourceUrl = URL.createObjectURL(file)
+  try {
+    const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const element = new Image()
+      element.onload = () => resolve(element)
+      element.onerror = () => reject(new Error('图片读取失败，请确认文件没有损坏'))
+      element.src = sourceUrl
+    })
+    const maxEdge = 1800
+    const initialScale = Math.min(
+      1,
+      maxEdge / Math.max(image.naturalWidth || 1, image.naturalHeight || 1)
+    )
+    let scale = initialScale
+    let quality = 0.88
+    let dataUrl = ''
+
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const width = Math.max(1, Math.round((image.naturalWidth || 1) * scale))
+      const height = Math.max(1, Math.round((image.naturalHeight || 1) * scale))
+      const canvas = document.createElement('canvas')
+      canvas.width = width
+      canvas.height = height
+      const context = canvas.getContext('2d')
+      if (!context) throw new Error('浏览器无法处理这张图片')
+      context.fillStyle = '#ffffff'
+      context.fillRect(0, 0, width, height)
+      context.drawImage(image, 0, 0, width, height)
+      dataUrl = canvas.toDataURL('image/jpeg', quality)
+      if (dataUrl.length <= 1_800_000) return dataUrl
+      if (quality > 0.58) {
+        quality -= 0.1
+      } else {
+        scale *= 0.8
+      }
+    }
+  } finally {
+    URL.revokeObjectURL(sourceUrl)
+  }
+  throw new Error('图片内容过大，压缩后仍无法发送，请缩小截图范围后重试')
+}
+
 async function parsePendingAttachment(item: PendingAttachment) {
   item.status = 'parsing'
   item.error = ''
@@ -409,7 +454,11 @@ async function parsePendingAttachment(item: PendingAttachment) {
     if (item.status === 'parsing') item.elapsedSeconds += 1
   }, 1000)
   try {
-    if (/\.xlsx$/i.test(item.fileName)) {
+    if (item.mimeType.startsWith('image/')) {
+      item.dataUrl = await prepareImageDataUrl(item.file)
+      if (!item.dataUrl) throw new Error('图片读取失败')
+      item.text = ''
+    } else if (/\.xlsx$/i.test(item.fileName)) {
       const text = await spreadsheetText(item.file)
       if (!text.trim()) throw new Error('表格中没有可读取的内容')
       item.text = text
@@ -460,6 +509,7 @@ async function handleAttachmentSelection(event: Event) {
       sizeBytes: file.size,
       status: 'parsing',
       text: '',
+      dataUrl: '',
       error: '',
       elapsedSeconds: 0,
       previewUrl: file.type.startsWith('image/')
@@ -624,9 +674,18 @@ async function send() {
       mimeType: attachment.mimeType,
       sizeBytes: attachment.sizeBytes,
       text: attachment.text,
+      dataUrl: attachment.dataUrl || undefined,
       status: 'ok'
     })
   )
+  const inlineImageChars = attachments.reduce(
+    (total, attachment) => total + (attachment.dataUrl?.length || 0),
+    0
+  )
+  if (inlineImageChars > 9_000_000) {
+    ElMessage.warning('图片合计仍然过大，请减少图片数量或缩小截图范围后重试')
+    return
+  }
   const question = text || '请分析我上传的附件。'
   input.value = ''
   const turnKey = `turn-${++turnSequence}`
@@ -634,10 +693,11 @@ async function send() {
     key: turnKey,
     question,
     attachments: attachments.map(
-      ({ fileName, mimeType, sizeBytes, status }, index) => ({
+      ({ fileName, mimeType, sizeBytes, dataUrl, status }, index) => ({
         fileName,
         mimeType,
         sizeBytes,
+        dataUrl,
         status,
         previewUrl: pendingAttachments.value[index]?.previewUrl
       })
@@ -704,6 +764,14 @@ async function retryModel(model: Model) {
   try {
     await retryChatMessage(
       model.messageId,
+      turn.attachments.map((attachment) => ({
+        fileName: attachment.fileName,
+        mimeType: attachment.mimeType,
+        sizeBytes: attachment.sizeBytes,
+        dataUrl: attachment.dataUrl,
+        error: attachment.error || undefined,
+        status: attachment.status
+      })),
       createStreamHandlers(session, turn),
       controller.signal
     )
