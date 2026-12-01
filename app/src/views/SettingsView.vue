@@ -30,6 +30,7 @@ const providers = reactive<Provider[]>([
 ])
 
 const keyInput = reactive<Record<string, string>>({})
+const testingAll = ref(false)
 
 async function saveKey(p: Provider) {
   const apiKey = (keyInput[p.key] || '').trim()
@@ -66,6 +67,8 @@ async function testKey(p: Provider) {
 }
 
 async function testAll() {
+  if (testingAll.value) return
+  testingAll.value = true
   let ok = 0
   let fail = 0
   for (const p of providers) {
@@ -83,6 +86,7 @@ async function testAll() {
       fail += 1
     }
   }
+  testingAll.value = false
   ElMessage.success(`测试完成：${ok} 家连通，${fail} 家失败`)
 }
 
@@ -273,7 +277,9 @@ const tabs: Array<{ key: Tab; label: string }> = [
           <div class="panel head-panel">
             <div class="head">
               <h3>AI 服务密钥配置</h3>
-              <el-button type="primary" @click="testAll">一键测试全部</el-button>
+              <el-button type="primary" :loading="testingAll" @click="testAll">
+                {{ testingAll ? '测试中……' : '一键测试全部' }}
+              </el-button>
             </div>
             <p class="muted">
               密钥加密保存在服务器数据库，网页只显示「已配置」，不会回显内容；接口地址可改为中转地址。
@@ -300,6 +306,19 @@ const tabs: Array<{ key: Tab; label: string }> = [
               <el-input v-model="keyInput[p.key]" type="password" placeholder="输入新密钥可更换（保存后不会回显）" />
               <el-button type="primary" size="small" @click="saveKey(p)">保存密钥</el-button>
               <el-button size="small" @click="testKey(p)">测试连接</el-button>
+            </div>
+
+            <div class="test-status" :class="p.status">
+              <template v-if="p.status === 'testing'">
+                ◌ 正在测试 {{ p.name }} · {{ p.selectedModels[0] || p.models[0] || '模型' }} ……
+              </template>
+              <template v-else-if="p.status === 'ok'">
+                ✓ 连通成功（模型 {{ p.selectedModels.join('、') || p.models[0] || '—' }}）
+              </template>
+              <template v-else-if="p.status === 'fail'">
+                ✕ 连接失败，可点「测试连接」重试
+              </template>
+              <template v-else>未测试</template>
             </div>
 
             <div class="row">
@@ -571,6 +590,25 @@ const tabs: Array<{ key: Tab; label: string }> = [
 
 .conn-dot.fail {
   background: #d64545;
+}
+
+.test-status {
+  margin-top: 4px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-3);
+}
+
+.test-status.ok {
+  color: #16a34a;
+}
+
+.test-status.testing {
+  color: #c08a1e;
+}
+
+.test-status.fail {
+  color: #d64545;
 }
 
 .models-inline {
