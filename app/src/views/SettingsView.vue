@@ -14,16 +14,17 @@ interface Provider {
   dot: string
   baseUrl: string
   models: string[]
+  selectedModels: string[]
   configured: boolean
   enabled: boolean
 }
 
 const providers = reactive<Provider[]>([
-  { key: 'openai', name: 'ChatGPT', dot: '#3d8bfd', baseUrl: 'https://api.openai.com/v1', models: ['gpt-6.1-terra'], configured: true, enabled: true },
-  { key: 'gemini', name: 'Gemini', dot: '#34a853', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', models: ['gemini-3.8-flash'], configured: true, enabled: true },
-  { key: 'deepseek', name: 'DeepSeek', dot: '#2f6bff', baseUrl: 'https://api.deepseek.com/v1', models: ['deepseek-flash'], configured: true, enabled: true },
-  { key: 'kimi', name: 'Kimi', dot: '#16a34a', baseUrl: 'https://api.moonshot.cn/v1', models: ['kimi-k3'], configured: true, enabled: true },
-  { key: 'anthropic', name: 'Anthropic', dot: '#d97757', baseUrl: 'https://api.anthropic.com/v1', models: ['claude-opus-5-5'], configured: true, enabled: true }
+  { key: 'openai', name: 'ChatGPT', dot: '#3d8bfd', baseUrl: 'https://api.openai.com/v1', models: ['gpt-6.1-terra'], selectedModels: ['gpt-6.1-terra'], configured: true, enabled: true },
+  { key: 'gemini', name: 'Gemini', dot: '#34a853', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', models: ['gemini-3.8-flash'], selectedModels: ['gemini-3.8-flash'], configured: true, enabled: true },
+  { key: 'deepseek', name: 'DeepSeek', dot: '#2f6bff', baseUrl: 'https://api.deepseek.com/v1', models: ['deepseek-flash'], selectedModels: ['deepseek-flash'], configured: true, enabled: true },
+  { key: 'kimi', name: 'Kimi', dot: '#16a34a', baseUrl: 'https://api.moonshot.cn/v1', models: ['kimi-k3'], selectedModels: ['kimi-k3'], configured: true, enabled: true },
+  { key: 'anthropic', name: 'Anthropic', dot: '#d97757', baseUrl: 'https://api.anthropic.com/v1', models: ['claude-opus-5-5'], selectedModels: ['claude-opus-5-5'], configured: true, enabled: true }
 ])
 
 const keyInput = reactive<Record<string, string>>({})
@@ -44,6 +45,10 @@ function testAll() {
 
 function fetchModels(p: Provider) {
   ElMessage.success(`${p.name} 已拉取模型列表（演示）`)
+}
+
+function autoSave(p: Provider) {
+  ElMessage.success(`${p.name} 设置已自动保存（演示）`)
 }
 
 const summaryModel = ref('DeepSeek · deepseek-flash')
@@ -184,7 +189,7 @@ const tabs: Array<{ key: Tab; label: string }> = [
               <el-tag v-else type="info">未配置</el-tag>
               <span class="spacer" />
               <span class="switch-label">参与回答</span>
-              <el-switch v-model="p.enabled" />
+              <el-switch v-model="p.enabled" @change="autoSave(p)" />
             </div>
 
             <div class="row">
@@ -201,8 +206,8 @@ const tabs: Array<{ key: Tab; label: string }> = [
 
             <div class="models">
               <p class="muted">使用模型（示例名称，正式版实时拉取；勾选即保存，聊天页立即生效）</p>
-              <el-checkbox-group :model-value="p.models">
-                <el-checkbox v-for="m in p.models" :key="m" :value="m" :label="m" />
+              <el-checkbox-group v-model="p.selectedModels" @change="autoSave(p)">
+                <el-checkbox v-for="m in p.models" :key="m" :value="m">{{ m }}</el-checkbox>
               </el-checkbox-group>
             </div>
           </div>

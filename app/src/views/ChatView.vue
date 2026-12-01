@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { marked } from 'marked'
@@ -112,7 +112,6 @@ const rendered = computed(() =>
   models.map((m) => ({ ...m, html: marked.parse(m.markdown) as string }))
 )
 
-const enabled = reactive(new Set<string>(models.map((m) => m.key)))
 const input = ref('')
 const userMessages = ref<string[]>([])
 
@@ -125,10 +124,6 @@ let timer: number | undefined
 
 const expandVisible = ref(false)
 const expandModel = ref<(typeof rendered.value)[number] | null>(null)
-
-function toggleChip(key: string) {
-  enabled.has(key) ? enabled.delete(key) : enabled.add(key)
-}
 
 function send() {
   const text = input.value.trim()
@@ -256,17 +251,6 @@ function handleMenu(command: string) {
     </main>
 
     <footer class="composer">
-      <div class="chips">
-        <button
-          v-for="m in models"
-          :key="m.key"
-          class="chip"
-          :class="{ on: enabled.has(m.key) }"
-          @click="toggleChip(m.key)"
-        >
-          <span class="dot" :style="{ background: m.dot }" />{{ m.name }}
-        </button>
-      </div>
       <div class="composer-box">
         <el-button circle size="small" title="添加附件">＋</el-button>
         <el-input
