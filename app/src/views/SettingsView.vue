@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { api } from '@/api/client'
 
 const router = useRouter()
 
@@ -29,27 +30,99 @@ const providers = reactive<Provider[]>([
 
 const keyInput = reactive<Record<string, string>>({})
 
-function saveKey(p: Provider) {
-  p.configured = true
-  keyInput[p.key] = ''
-  ElMessage.success(`${p.name} 密钥已加密保存（演示）`)
+async function saveKey(p: Provider) {
+  const apiKey = (keyInput[p.key] || '').trim()
+  if (!apiKey) {
+    ElMessage.warning('请输入新密钥')
+    return
+  }
+  try {
+    await api.post(`/providers/${p.key}/key`, { apiKey })
+    p.configured = true
+    keyInput[p.key] = ''
+    ElMessage.success(`${p.name} 密钥已加密保存`)
+  } catch (error) {
+    const message =
+      (error as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+      '保存失败'
+    ElMessage.error(message)
+  }
 }
 
-function testKey(p: Provider) {
-  ElMessage.success(`${p.name} 连接成功 · 320ms（演示）`)
+async function testKey(p: Provider) {
+  try {
+    const res = await api.post<{ count: number }>(`/providers/${p.key}/test`)
+    ElMessage.success(`${p.name} 连接成功，检测到 ${res.count} 个模型`)
+  } catch (error) {
+    const message =
+      (error as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+      `${p.name} 连接失败`
+    ElMessage.error(message)
+  }
 }
 
 function testAll() {
-  ElMessage.success('五家平台全部连接成功（演示）')
+  ElMessage.info('请逐个点击「测试连接」查看真实结果')
 }
 
-function fetchModels(p: Provider) {
-  ElMessage.success(`${p.name} 已拉取模型列表（演示）`)
+async function fetchModels(p: Provider) {
+  try {
+    const res = await api.post<{ models: string[] }>(`/providers/${p.key}/models`)
+    p.models = res.models
+    p.selectedModels = [...res.models]
+    ElMessage.success(`${p.name} 已拉取 ${res.models.length} 个模型`)
+  } catch (error) {
+    const message =
+      (error as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+      '拉取模型失败'
+    ElMessage.error(message)
+  }
 }
 
-function autoSave(p: Provider) {
-  ElMessage.success(`${p.name} 设置已自动保存（演示）`)
+async function autoSave(p: Provider) {
+  try {
+    await api.post(`/providers/${p.key}/settings`, {
+      enabled: p.enabled,
+      baseUrl: p.baseUrl,
+      models: p.selectedModels
+    })
+    ElMessage.success(`${p.name} 设置已自动保存`)
+  } catch (error) {
+    const message =
+      (error as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+      '自动保存失败'
+    ElMessage.error(message)
+  }
 }
+
+async function loadProviders() {
+  try {
+    const data = await api.get<{
+      providers: Array<{
+        key: string
+        name: string
+        baseUrl: string
+        configured: boolean
+        enabled: boolean
+        models: string[]
+        selectedModels: string[]
+      }>
+    }>('/providers')
+    for (const remote of data.providers) {
+      const local = providers.find((p) => p.key === remote.key)
+      if (!local) continue
+      local.baseUrl = remote.baseUrl
+      local.configured = remote.configured
+      local.enabled = remote.enabled
+      if (remote.models.length) local.models = remote.models
+      local.selectedModels = remote.selectedModels
+    }
+  } catch {
+    ElMessage.error('加载 AI 配置失败，请确认已登录超级管理员')
+  }
+}
+
+onMounted(loadProviders)
 
 const summaryModel = ref('DeepSeek · deepseek-flash')
 const summaryOptions = [
@@ -204,7 +277,7 @@ const tabs: Array<{ key: Tab; label: string }> = [
 
             <div class="row">
               <el-input v-model="p.baseUrl" placeholder="接口地址" />
-              <el-button size="small" @click="ElMessage.success('接口地址已保存（演示）')">保存地址</el-button>
+              <el-button size="small" @click="autoSave(p)">保存地址</el-button>
               <el-button size="small" @click="fetchModels(p)">拉取模型列表</el-button>
             </div>
           </div>
