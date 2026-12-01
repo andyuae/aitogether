@@ -1,119 +1,102 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import { useAuthStore } from '@/stores/auth'
+import {
+  api,
+  retryChatMessage,
+  streamChatTurn,
+  type ChatParticipantConfig,
+  type ChatStreamHandlers
+} from '@/api/client'
 
 const router = useRouter()
 const auth = useAuthStore()
 
 interface Model {
   key: string
-  name: string
+  providerKey: string
+  providerName: string
   model: string
   dot: string
-  markdown: string
+  content: string
+  messageId: string | null
+  status: 'idle' | 'waiting' | 'streaming' | 'completed' | 'failed' | 'stopped'
+  error: string
+  inputTokens: number
+  outputTokens: number
+  cost: number
 }
 
-const models: Model[] = [
-  {
-    key: 'openai',
-    name: 'ChatGPT',
-    model: 'gpt-6.1-terra',
-    dot: '#3d8bfd',
-    markdown: `# 建议先聚焦三件事
+const providerColors: Record<string, string> = {
+  openai: '#3d8bfd',
+  gemini: '#34a853',
+  deepseek: '#2f6bff',
+  kimi: '#16a34a',
+  anthropic: '#d97757'
+}
 
-把第一版的范围收紧，先把核心跑通：
+const models = ref<Model[]>([])
+const modelsLoading = ref(true)
+const bodyRefs = new Map<string, HTMLElement>()
 
-1. **一问多发**：五个模型并排显示、逐字输出。
-2. **服务端密钥**：密钥只存服务器，页面只显示「已配置」。
-3. **用量可见**：按模型、按天统计 token 与预估费用。
-
-> 附件和小秘书不是第一优先级，可以放第二版。
-
-**一句话：先保证并行对话跑通、成本可控。**`
-  },
-  {
-    key: 'gemini',
-    name: 'Gemini',
-    model: 'gemini-3.8-flash',
-    dot: '#34a853',
-    markdown: `# 最小可用闭环
-
-- 登录与用户管理
-- 五家模型并排对话
-- 历史对话与导出
-
-## 补充建议
-
-| 功能 | 建议 | 理由 |
-| --- | --- | --- |
-| 附件解析 | 第一版就做 | 高频需求 |
-| 手机端 | 同步适配 | 避免返工 |
-| 公开注册 | 不做 | 内部工具 |`
-  },
-  {
-    key: 'deepseek',
-    name: 'DeepSeek',
-    model: 'deepseek-flash',
-    dot: '#2f6bff',
-    markdown: `# 核心功能优先
-
-核心功能优先：**并行对话 + 历史 + 会议纪要**。
-
-## 密钥安全是红线
-
-- 密钥加密存储、永不回显
-- 所有 AI 请求走服务器代理
-- 浏览器绝不直接调用平台接口
-
-> 按钮、菜单、接口三层都要做权限校验。`
-  },
-  {
-    key: 'kimi',
-    name: 'Kimi',
-    model: 'kimi-k3',
-    dot: '#16a34a',
-    markdown: `# 第一版四件事
-
-1. 多 AI 并行对话，**单卡失败可独立重试**
-2. 密钥配置与测试连接
-3. 小秘书：共识、分歧、下一步问题
-4. 用量统计，防止费用失控
-
-## 范围建议
-
-- 附件先支持 **图片 + PDF**
-- 小秘书每次只调用**一个总结模型**`
-  },
-  {
-    key: 'anthropic',
-    name: 'Anthropic',
-    model: 'claude-opus-5-5',
-    dot: '#d97757',
-    markdown: `# 先做核心价值
-
-先做能产生价值的部分：**并行对话、历史、导出**。
-
-## 桌面优先的理由
-
-1. 五列并排对比才是这个工具的灵魂
-2. 手机端先保证能打开、能提问
-3. 附件、小秘书属于增强功能
-
----
-
-*第一版宁可少做一点，也要把核心体验做扎实。*`
+function toModel(participant: ChatParticipantConfig): Model {
+  return {
+    key: `${participant.providerKey}:${participant.modelId}`,
+    providerKey: participant.providerKey,
+    providerName: participant.providerName,
+    model: participant.modelId,
+    dot: providerColors[participant.providerKey] || '#64748b',
+    content: '',
+    messageId: null,
+    status: 'idle',
+    error: '',
+    inputTokens: 0,
+    outputTokens: 0,
+    cost: 0
   }
-]
+}
+
+function sanitizeMarkdown(text: string) {
+  return DOMPurify.sanitize(marked.parse(text) as string, {
+    USE_PROFILES: { html: true }
+  })
+}
 
 const rendered = computed(() =>
-  models.map((m) => ({ ...m, html: marked.parse(m.markdown) as string }))
+  models.value.map((model) => ({
+    ...model,
+    html: sanitizeMarkdown(model.content || '')
+  }))
 )
+
+async function loadModels() {
+  modelsLoading.value = true
+  try {
+    const data = await api.get<{ participants: ChatParticipantConfig[] }>('/chat/config')
+    models.value = data.participants.map(toModel)
+  } catch (error) {
+    const message =
+      (error as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+      'AI 模型加载失败，请稍后刷新'
+    ElMessage.error(message)
+  } finally {
+    modelsLoading.value = false
+  }
+}
+
+onMounted(loadModels)
 
 const input = ref('')
 const userMessages = ref<string[]>([])
+const conversationId = ref<string | null>(null)
+const streamController = ref<AbortController | null>(null)
+const chatBusy = computed(() =>
+  models.value.some((model) => model.status === 'waiting' || model.status === 'streaming')
+)
 
 const secPanel = ref(false)
 const summaryVisible = ref(false)
@@ -123,17 +106,173 @@ const elapsed = ref(0)
 let timer: number | undefined
 
 const expandVisible = ref(false)
-const expandModel = ref<(typeof rendered.value)[number] | null>(null)
+const expandModel = ref<Model | null>(null)
 
-function send() {
+function findModelByMessage(messageId: string) {
+  return models.value.find((model) => model.messageId === messageId)
+}
+
+function setBodyRef(key: string, element: unknown) {
+  if (element instanceof HTMLElement) bodyRefs.set(key, element)
+  else bodyRefs.delete(key)
+}
+
+function scrollIfNearBottom(model: Model) {
+  nextTick(() => {
+    const element = bodyRefs.get(model.key)
+    if (!element) return
+    const distance = element.scrollHeight - element.scrollTop - element.clientHeight
+    if (distance < 100) element.scrollTop = element.scrollHeight
+  })
+}
+
+function createStreamHandlers(): ChatStreamHandlers {
+  return {
+    onStart(event) {
+      conversationId.value = event.conversationId
+      for (const assistant of event.assistants) {
+        const model = models.value.find(
+          (item) =>
+            item.providerKey === assistant.providerKey &&
+            item.model === assistant.modelId
+        )
+        if (!model) continue
+        model.messageId = assistant.messageId
+        model.status = 'streaming'
+      }
+    },
+    onDelta(event) {
+      const model = findModelByMessage(event.messageId)
+      if (!model) return
+      model.content += event.text
+      model.status = 'streaming'
+      scrollIfNearBottom(model)
+    },
+    onDone(event) {
+      const model = findModelByMessage(event.messageId)
+      if (!model) return
+      model.status = 'completed'
+      model.inputTokens = event.inputTokens
+      model.outputTokens = event.outputTokens
+      model.cost = event.cost
+      model.error = ''
+      scrollIfNearBottom(model)
+    },
+    onError(event) {
+      const model = findModelByMessage(event.messageId)
+      if (!model) return
+      model.status = event.stopped ? 'stopped' : 'failed'
+      model.error = event.message
+    },
+    onTurnDone() {
+      streamController.value = null
+    }
+  }
+}
+
+async function send() {
   const text = input.value.trim()
   if (!text) {
     ElMessage.warning('请输入消息内容')
     return
   }
+  if (chatBusy.value) {
+    ElMessage.warning('当前回答尚未结束，请先等待或点击「停止生成」')
+    return
+  }
+  if (!models.value.length) {
+    ElMessage.warning('管理员尚未启用可用的 AI 模型')
+    return
+  }
   userMessages.value.push(text)
   input.value = ''
-  ElMessage.info('演示：正式版会同时发送给所有勾选的 AI，并逐字显示回答')
+  for (const model of models.value) {
+    model.content = ''
+    model.messageId = null
+    model.status = 'waiting'
+    model.error = ''
+    model.inputTokens = 0
+    model.outputTokens = 0
+    model.cost = 0
+  }
+  const controller = new AbortController()
+  streamController.value = controller
+  try {
+    await streamChatTurn(
+      { content: text, conversationId: conversationId.value },
+      createStreamHandlers(),
+      controller.signal
+    )
+  } catch (error) {
+    if (controller.signal.aborted) {
+      for (const model of models.value) {
+        if (model.status === 'waiting' || model.status === 'streaming') {
+          model.status = 'stopped'
+          model.error = '回答已停止'
+        }
+      }
+    } else {
+      const message = error instanceof Error ? error.message : '发送失败，请稍后重试'
+      for (const model of models.value) {
+        if (model.status === 'waiting' || model.status === 'streaming') {
+          model.status = 'failed'
+          model.error = message
+        }
+      }
+      ElMessage.error(message)
+    }
+  } finally {
+    streamController.value = null
+  }
+}
+
+async function retryModel(model: Model) {
+  if (!model.messageId || chatBusy.value) return
+  model.content = ''
+  model.error = ''
+  model.status = 'streaming'
+  model.inputTokens = 0
+  model.outputTokens = 0
+  model.cost = 0
+  const controller = new AbortController()
+  streamController.value = controller
+  try {
+    await retryChatMessage(model.messageId, createStreamHandlers(), controller.signal)
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      model.status = 'failed'
+      model.error = error instanceof Error ? error.message : '重试失败，请稍后重试'
+    }
+  } finally {
+    streamController.value = null
+  }
+}
+
+function stopGeneration() {
+  streamController.value?.abort()
+  streamController.value = null
+  for (const model of models.value) {
+    if (model.status === 'waiting' || model.status === 'streaming') {
+      model.status = 'stopped'
+      model.error = '回答已停止'
+    }
+  }
+}
+
+function newConversation() {
+  stopGeneration()
+  conversationId.value = null
+  userMessages.value = []
+  input.value = ''
+  for (const model of models.value) {
+    model.content = ''
+    model.messageId = null
+    model.status = 'idle'
+    model.error = ''
+    model.inputTokens = 0
+    model.outputTokens = 0
+    model.cost = 0
+  }
 }
 
 function startSummary() {
@@ -166,7 +305,7 @@ function stopSummary() {
   }
 }
 
-function openExpand(model: (typeof rendered.value)[number]) {
+function openExpand(model: Model) {
   expandModel.value = model
   expandVisible.value = true
 }
@@ -199,12 +338,21 @@ function handleMenu(command: string) {
     auth.logout().then(() => router.push('/login'))
   }
 }
+
+function statusText(model: Model) {
+  if (model.status === 'waiting') return '等待中'
+  if (model.status === 'streaming') return '生成中'
+  if (model.status === 'completed') return '已完成'
+  if (model.status === 'failed') return '失败'
+  if (model.status === 'stopped') return '已停止'
+  return '等待提问'
+}
 </script>
 
 <template>
   <div class="chat-page">
     <header class="topbar">
-      <el-button type="primary" size="small" @click="userMessages = []">＋ 新建</el-button>
+      <el-button type="primary" size="small" @click="newConversation">＋ 新建</el-button>
       <span class="title">多 AI 并行对话平台第一版功能讨论</span>
       <span class="spacer" />
       <el-dropdown @command="handleMenu">
@@ -230,20 +378,59 @@ function handleMenu(command: string) {
       </div>
 
       <div class="cards-scroll">
-        <section class="cards">
-          <article v-for="m in rendered" :key="m.key" class="ai-card">
+        <el-empty
+          v-if="!modelsLoading && !models.length"
+          description="管理员尚未启用可用模型，请前往「设置」完成密钥和模型配置"
+        />
+        <section v-else class="cards">
+          <article
+            v-for="m in rendered"
+            :key="m.key"
+            class="ai-card"
+            :data-model-key="m.key"
+          >
             <header class="ai-head">
               <span class="dot" :style="{ background: m.dot }" />
-              <span class="name">{{ m.name }}</span>
+              <span class="name">{{ m.providerName }}</span>
               <span class="model-tag">{{ m.model }}</span>
               <button class="expand-btn" title="放大查看" @click="openExpand(m)">⛶</button>
             </header>
-            <div class="ai-body md" v-html="m.html" />
+            <div
+              :ref="(element) => setBodyRef(m.key, element)"
+              class="ai-body md"
+            >
+              <div v-if="m.content" v-html="m.html" />
+              <div v-else-if="m.status === 'failed'" class="model-error">
+                <strong>回答失败</strong>
+                <p>{{ m.error }}</p>
+                <el-button size="small" @click="retryModel(m)">重试</el-button>
+              </div>
+              <div v-else-if="m.status === 'stopped'" class="model-error stopped">
+                <strong>回答已停止</strong>
+                <p>可点击重试重新生成。</p>
+                <el-button size="small" @click="retryModel(m)">重试</el-button>
+              </div>
+              <div v-else class="model-placeholder">
+                {{ m.status === 'waiting' ? '已收到问题，等待模型开始回答…' : m.status === 'streaming' ? '正在生成回答…' : '发送消息后，这里会实时显示回答。' }}
+              </div>
+            </div>
             <footer class="ai-foot">
-              <span><span class="status-dot" />已完成</span>
+              <span :class="['status-label', m.status]">
+                <span class="status-dot" />{{ statusText(m) }}
+              </span>
               <span class="spacer" />
-              <span>2,480 tokens · ¥0.02</span>
-              <el-button link size="small" @click="copyText(m.markdown, '已复制该回答')">复制</el-button>
+              <span v-if="m.status === 'completed'">
+                {{ (m.inputTokens + m.outputTokens).toLocaleString() }} tokens
+                <template v-if="m.cost > 0"> · ¥{{ m.cost.toFixed(4) }}</template>
+              </span>
+              <el-button
+                v-if="m.content"
+                link
+                size="small"
+                @click="copyText(m.content, '已复制该回答')"
+              >
+                复制
+              </el-button>
             </footer>
           </article>
         </section>
@@ -260,9 +447,10 @@ function handleMenu(command: string) {
           placeholder="输入消息，同时发给所有 AI……（Enter 发送，Shift+Enter 换行）"
           @keydown.enter.exact.prevent="send"
         />
-        <el-button type="primary" @click="send">发送</el-button>
+        <el-button v-if="chatBusy" danger @click="stopGeneration">停止生成</el-button>
+        <el-button v-else type="primary" @click="send">发送</el-button>
       </div>
-      <p class="hint">演示数据：发送不会真正调用 AI；正式版将并排逐字显示回答</p>
+      <p class="hint">问题会同时发送给已启用的 AI；每张卡片逐字显示回答，单个模型失败不会影响其他模型。</p>
     </footer>
 
     <div class="secretary">
@@ -336,16 +524,16 @@ function handleMenu(command: string) {
       <el-empty v-else description="本会话还没有总结，请先点「分析总结」" />
     </el-dialog>
 
-    <el-dialog v-model="expandVisible" :title="expandModel ? expandModel.name : ''" width="min(1180px, 96vw)" top="5vh">
+    <el-dialog v-model="expandVisible" :title="expandModel ? expandModel.providerName : ''" width="min(1180px, 96vw)" top="5vh">
       <template #header>
         <div class="expand-head">
-          <strong>{{ expandModel?.name }}</strong>
+          <strong>{{ expandModel?.providerName }}</strong>
           <span class="model-tag">{{ expandModel?.model }}</span>
           <span class="spacer" />
-          <el-button size="small" @click="copyText(expandModel?.markdown || '', '已复制全文')">复制全文</el-button>
+          <el-button size="small" @click="copyText(expandModel?.content || '', '已复制全文')">复制全文</el-button>
         </div>
       </template>
-      <div class="md expand-body" v-html="expandModel?.html" />
+      <div class="md expand-body" v-html="sanitizeMarkdown(expandModel?.content || '')" />
     </el-dialog>
   </div>
 </template>
@@ -499,6 +687,66 @@ function handleMenu(command: string) {
   background: var(--success);
   display: inline-block;
   margin-right: 4px;
+}
+
+.status-label {
+  display: inline-flex;
+  align-items: center;
+}
+
+.status-label.waiting .status-dot,
+.status-label.idle .status-dot {
+  background: #a8b1bf;
+}
+
+.status-label.streaming .status-dot {
+  background: #d39a22;
+  box-shadow: 0 0 0 3px rgba(211, 154, 34, 0.12);
+}
+
+.status-label.failed .status-dot {
+  background: #d64545;
+}
+
+.status-label.stopped .status-dot {
+  background: #8a94a6;
+}
+
+.model-placeholder {
+  min-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  color: var(--text-3);
+  font-size: 12px;
+  padding: 24px 16px;
+  box-sizing: border-box;
+}
+
+.model-error {
+  margin: 10px 0;
+  padding: 12px;
+  border: 1px solid #f2c7c7;
+  background: #fff7f7;
+  border-radius: 8px;
+  color: #8d2f2f;
+}
+
+.model-error.stopped {
+  border-color: #d8dee9;
+  background: #f8fafc;
+  color: #5b6575;
+}
+
+.model-error strong {
+  font-size: 13px;
+}
+
+.model-error p {
+  margin: 6px 0 10px;
+  line-height: 1.5;
+  font-size: 12px;
 }
 
 .composer {

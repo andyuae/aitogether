@@ -25,3 +25,124 @@ export const api = {
   post: <T>(url: string, data?: unknown): Promise<T> =>
     http.post(url, data).then((r) => r.data as T)
 }
+
+export interface ChatParticipantConfig {
+  providerKey: string
+  providerName: string
+  modelId: string
+  inputPrice: number
+  outputPrice: number
+}
+
+export interface ChatStreamHandlers {
+  onStart?: (event: {
+    conversationId: string
+    turnId: string
+    assistants: Array<{
+      messageId: string
+      providerKey: string
+      providerName: string
+      modelId: string
+    }>
+  }) => void
+  onDelta?: (event: {
+    messageId: string
+    providerKey: string
+    modelId: string
+    text: string
+  }) => void
+  onDone?: (event: {
+    messageId: string
+    providerKey: string
+    modelId: string
+    inputTokens: number
+    outputTokens: number
+    cost: number
+  }) => void
+  onError?: (event: {
+    messageId: string
+    providerKey: string
+    modelId: string
+    message: string
+    stopped: boolean
+  }) => void
+  onTurnDone?: () => void
+}
+
+async function streamSse(
+  endpoint: string,
+  payload: unknown,
+  handlers: ChatStreamHandlers,
+  signal?: AbortSignal
+) {
+  const baseUrl = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '')
+  const response = await fetch(`${baseUrl}${endpoint}`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${getAuthToken() || ''}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify(payload),
+    signal
+  })
+  if (!response.ok) {
+    const data = await response.json().catch(() => null)
+    throw new Error(data?.message || `请求失败（HTTP ${response.status}）`)
+  }
+  if (!response.body) throw new Error('服务端没有返回回答内容')
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+
+  async function handleBlock(block: string) {
+    const eventName =
+      block
+        .split(/\r?\n/)
+        .find((line) => line.startsWith('event:'))
+        ?.slice(6)
+        .trim() || 'message'
+    const raw = block
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith('data:'))
+      .map((line) => line.slice(5).trimStart())
+      .join('\n')
+    if (!raw) return
+    const data = JSON.parse(raw)
+    if (eventName === 'start') handlers.onStart?.(data)
+    if (eventName === 'delta') handlers.onDelta?.(data)
+    if (eventName === 'done') handlers.onDone?.(data)
+    if (eventName === 'error') handlers.onError?.(data)
+    if (eventName === 'turn_done') handlers.onTurnDone?.()
+  }
+
+  while (true) {
+    const { value, done } = await reader.read()
+    buffer += decoder.decode(value || new Uint8Array(), { stream: !done })
+    let match = buffer.match(/\r?\n\r?\n/)
+    while (match && match.index !== undefined) {
+      const block = buffer.slice(0, match.index)
+      buffer = buffer.slice(match.index + match[0].length)
+      if (block.trim()) await handleBlock(block)
+      match = buffer.match(/\r?\n\r?\n/)
+    }
+    if (done) break
+  }
+  if (buffer.trim()) await handleBlock(buffer)
+}
+
+export function streamChatTurn(
+  payload: { content: string; conversationId: string | null },
+  handlers: ChatStreamHandlers,
+  signal?: AbortSignal
+) {
+  return streamSse('/chat/stream', payload, handlers, signal)
+}
+
+export function retryChatMessage(
+  messageId: string,
+  handlers: ChatStreamHandlers,
+  signal?: AbortSignal
+) {
+  return streamSse('/chat/retry', { messageId }, handlers, signal)
+}
