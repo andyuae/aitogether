@@ -403,6 +403,48 @@ async function spreadsheetText(file: File) {
   return lines.join('\n').slice(0, 60_000)
 }
 
+function readFileAsDataUrl(file: File, timeoutMs = 15_000) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    const timeout = window.setTimeout(
+      () => {
+        reader.abort()
+        reject(new Error('图片读取超时，请重新选择图片'))
+      },
+      timeoutMs
+    )
+    reader.onload = () => {
+      window.clearTimeout(timeout)
+      resolve(String(reader.result || ''))
+    }
+    reader.onerror = () => {
+      window.clearTimeout(timeout)
+      reject(new Error('图片读取失败，请确认文件没有损坏'))
+    }
+    reader.onabort = () => {
+      window.clearTimeout(timeout)
+      reject(new Error('图片读取已取消'))
+    }
+    reader.readAsDataURL(file)
+  })
+}
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string) {
+  return new Promise<T>((resolve, reject) => {
+    const timeout = window.setTimeout(() => reject(new Error(message)), timeoutMs)
+    promise.then(
+      (value) => {
+        window.clearTimeout(timeout)
+        resolve(value)
+      },
+      (error) => {
+        window.clearTimeout(timeout)
+        reject(error)
+      }
+    )
+  })
+}
+
 async function prepareImageDataUrl(file: File) {
   const sourceUrl = URL.createObjectURL(file)
   try {
@@ -455,7 +497,16 @@ async function parsePendingAttachment(item: PendingAttachment) {
   }, 1000)
   try {
     if (item.mimeType.startsWith('image/')) {
-      item.dataUrl = await prepareImageDataUrl(item.file)
+      const canUseDirectData =
+        item.sizeBytes <= 1_200_000 &&
+        /^image\/(?:png|jpe?g|webp|gif)$/i.test(item.mimeType)
+      item.dataUrl = canUseDirectData
+        ? await readFileAsDataUrl(item.file)
+        : await withTimeout(
+            prepareImageDataUrl(item.file),
+            20_000,
+            '图片压缩超时，请换一张图片或缩小截图范围'
+          )
       if (!item.dataUrl) throw new Error('图片读取失败')
       item.text = ''
     } else if (/\.xlsx$/i.test(item.fileName)) {
