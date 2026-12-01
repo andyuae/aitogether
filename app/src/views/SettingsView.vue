@@ -18,14 +18,15 @@ interface Provider {
   selectedModels: string[]
   configured: boolean
   enabled: boolean
+  status: 'idle' | 'testing' | 'ok' | 'fail'
 }
 
 const providers = reactive<Provider[]>([
-  { key: 'openai', name: 'ChatGPT', dot: '#3d8bfd', baseUrl: 'https://api.openai.com/v1', models: ['gpt-6.1-terra'], selectedModels: ['gpt-6.1-terra'], configured: true, enabled: true },
-  { key: 'gemini', name: 'Gemini', dot: '#34a853', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', models: ['gemini-3.8-flash'], selectedModels: ['gemini-3.8-flash'], configured: true, enabled: true },
-  { key: 'deepseek', name: 'DeepSeek', dot: '#2f6bff', baseUrl: 'https://api.deepseek.com/v1', models: ['deepseek-flash'], selectedModels: ['deepseek-flash'], configured: true, enabled: true },
-  { key: 'kimi', name: 'Kimi', dot: '#16a34a', baseUrl: 'https://api.moonshot.cn/v1', models: ['kimi-k3'], selectedModels: ['kimi-k3'], configured: true, enabled: true },
-  { key: 'anthropic', name: 'Anthropic', dot: '#d97757', baseUrl: 'https://api.anthropic.com/v1', models: ['claude-opus-5-5'], selectedModels: ['claude-opus-5-5'], configured: true, enabled: true }
+  { key: 'openai', name: 'ChatGPT', dot: '#3d8bfd', baseUrl: 'https://api.openai.com/v1', models: ['gpt-6.1-terra'], selectedModels: ['gpt-6.1-terra'], configured: true, enabled: true, status: 'idle' },
+  { key: 'gemini', name: 'Gemini', dot: '#34a853', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', models: ['gemini-3.8-flash'], selectedModels: ['gemini-3.8-flash'], configured: true, enabled: true, status: 'idle' },
+  { key: 'deepseek', name: 'DeepSeek', dot: '#2f6bff', baseUrl: 'https://api.deepseek.com/v1', models: ['deepseek-flash'], selectedModels: ['deepseek-flash'], configured: true, enabled: true, status: 'idle' },
+  { key: 'kimi', name: 'Kimi', dot: '#16a34a', baseUrl: 'https://api.moonshot.cn/v1', models: ['kimi-k3'], selectedModels: ['kimi-k3'], configured: true, enabled: true, status: 'idle' },
+  { key: 'anthropic', name: 'Anthropic', dot: '#d97757', baseUrl: 'https://api.anthropic.com/v1', models: ['claude-opus-5-5'], selectedModels: ['claude-opus-5-5'], configured: true, enabled: true, status: 'idle' }
 ])
 
 const keyInput = reactive<Record<string, string>>({})
@@ -50,10 +51,13 @@ async function saveKey(p: Provider) {
 }
 
 async function testKey(p: Provider) {
+  p.status = 'testing'
   try {
     const res = await api.post<{ count: number }>(`/providers/${p.key}/test`)
+    p.status = 'ok'
     ElMessage.success(`${p.name} 连接成功，检测到 ${res.count} 个模型`)
   } catch (error) {
+    p.status = 'fail'
     const message =
       (error as { response?: { data?: { message?: string } } })?.response?.data?.message ||
       `${p.name} 连接失败`
@@ -61,8 +65,25 @@ async function testKey(p: Provider) {
   }
 }
 
-function testAll() {
-  ElMessage.info('请逐个点击「测试连接」查看真实结果')
+async function testAll() {
+  let ok = 0
+  let fail = 0
+  for (const p of providers) {
+    if (!p.configured) {
+      p.status = 'idle'
+      continue
+    }
+    p.status = 'testing'
+    try {
+      await api.post<{ count: number }>(`/providers/${p.key}/test`)
+      p.status = 'ok'
+      ok += 1
+    } catch {
+      p.status = 'fail'
+      fail += 1
+    }
+  }
+  ElMessage.success(`测试完成：${ok} 家连通，${fail} 家失败`)
 }
 
 async function fetchModels(p: Provider) {
@@ -266,11 +287,13 @@ const tabs: Array<{ key: Tab; label: string }> = [
               <h3>{{ p.name }}</h3>
               <el-tag v-if="p.configured" type="success" size="small">已配置</el-tag>
               <el-tag v-else type="info" size="small">未配置</el-tag>
-              <span class="spacer" />
               <span class="models-label">模型</span>
               <el-checkbox-group v-model="p.selectedModels" @change="autoSave(p)" class="models-inline">
-                <el-checkbox v-for="m in p.models" :key="m" :value="m">{{ m }}</el-checkbox>
+                <el-checkbox v-for="m in p.models" :key="m" :value="m">
+                  <span class="conn-dot" :class="p.status" />{{ m }}
+                </el-checkbox>
               </el-checkbox-group>
+              <span class="spacer" />
             </div>
 
             <div class="row">
@@ -526,6 +549,28 @@ const tabs: Array<{ key: Tab; label: string }> = [
   color: var(--text-3);
   font-size: 11px;
   flex: none;
+}
+
+.conn-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #c2c9d4;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+
+.conn-dot.ok {
+  background: #16a34a;
+}
+
+.conn-dot.testing {
+  background: #e0a01e;
+}
+
+.conn-dot.fail {
+  background: #d64545;
 }
 
 .models-inline {
