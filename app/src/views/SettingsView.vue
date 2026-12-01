@@ -184,31 +184,28 @@ const tabs: Array<{ key: Tab; label: string }> = [
 
           <div v-for="p in providers" :key="p.key" class="panel provider">
             <div class="head">
-              <h3><span class="dot" :style="{ background: p.dot }" />{{ p.name }}</h3>
-              <el-tag v-if="p.configured" type="success">已配置</el-tag>
-              <el-tag v-else type="info">未配置</el-tag>
+              <el-switch v-model="p.enabled" size="small" @change="autoSave(p)" />
+              <span class="dot" :style="{ background: p.dot }" />
+              <h3>{{ p.name }}</h3>
+              <el-tag v-if="p.configured" type="success" size="small">已配置</el-tag>
+              <el-tag v-else type="info" size="small">未配置</el-tag>
               <span class="spacer" />
-              <span class="switch-label">参与回答</span>
-              <el-switch v-model="p.enabled" @change="autoSave(p)" />
+              <span class="models-label">模型</span>
+              <el-checkbox-group v-model="p.selectedModels" @change="autoSave(p)" class="models-inline">
+                <el-checkbox v-for="m in p.models" :key="m" :value="m">{{ m }}</el-checkbox>
+              </el-checkbox-group>
             </div>
 
             <div class="row">
               <el-input v-model="keyInput[p.key]" type="password" placeholder="输入新密钥可更换（保存后不会回显）" />
-              <el-button type="primary" @click="saveKey(p)">保存密钥</el-button>
-              <el-button @click="testKey(p)">测试连接</el-button>
+              <el-button type="primary" size="small" @click="saveKey(p)">保存密钥</el-button>
+              <el-button size="small" @click="testKey(p)">测试连接</el-button>
             </div>
 
             <div class="row">
               <el-input v-model="p.baseUrl" placeholder="接口地址" />
-              <el-button @click="ElMessage.success('接口地址已保存（演示）')">保存地址</el-button>
-              <el-button @click="fetchModels(p)">拉取模型列表</el-button>
-            </div>
-
-            <div class="models">
-              <p class="muted">使用模型（示例名称，正式版实时拉取；勾选即保存，聊天页立即生效）</p>
-              <el-checkbox-group v-model="p.selectedModels" @change="autoSave(p)">
-                <el-checkbox v-for="m in p.models" :key="m" :value="m">{{ m }}</el-checkbox>
-              </el-checkbox-group>
+              <el-button size="small" @click="ElMessage.success('接口地址已保存（演示）')">保存地址</el-button>
+              <el-button size="small" @click="fetchModels(p)">拉取模型列表</el-button>
             </div>
           </div>
         </section>
@@ -407,23 +404,20 @@ const tabs: Array<{ key: Tab; label: string }> = [
   background: #fff;
   border: 1px solid var(--border);
   border-radius: var(--radius-l);
-  padding: 16px 18px;
-  margin-bottom: 14px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
 }
 
 .head {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-bottom: 10px;
+  gap: 8px;
+  margin-bottom: 6px;
 }
 
 .head h3 {
   margin: 0;
-  font-size: 14px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  font-size: 13.5px;
 }
 
 .spacer {
@@ -439,8 +433,8 @@ const tabs: Array<{ key: Tab; label: string }> = [
 
 .row {
   display: flex;
-  gap: 8px;
-  margin-top: 8px;
+  gap: 6px;
+  margin-top: 6px;
 }
 
 .models {
@@ -451,9 +445,21 @@ const tabs: Array<{ key: Tab; label: string }> = [
   padding: 8px 12px;
 }
 
-.switch-label {
-  color: var(--text-2);
-  font-size: 12px;
+.models-label {
+  color: var(--text-3);
+  font-size: 11px;
+  flex: none;
+}
+
+.models-inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.models-inline :deep(.el-checkbox) {
+  margin-right: 0;
+  height: 20px;
 }
 
 .radio-card {
