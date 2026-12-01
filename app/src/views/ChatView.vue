@@ -45,12 +45,40 @@ interface ChatTurn {
   models: Model[]
 }
 
+interface ChatSession {
+  key: string
+  title: string
+  conversationId: string | null
+  turns: ChatTurn[]
+  draft: string
+  scrollTop: number
+}
+
 const participantTemplates = ref<Model[]>([])
-const turns = ref<ChatTurn[]>([])
 const modelsLoading = ref(true)
 const bodyRefs = new Map<string, HTMLElement>()
 const chatMain = ref<HTMLElement | null>(null)
+const streamControllers = new Map<string, AbortController>()
 let turnSequence = 0
+let sessionSequence = 0
+
+function createSession(): ChatSession {
+  return {
+    key: `session-${++sessionSequence}`,
+    title: '新会话',
+    conversationId: null,
+    turns: [],
+    draft: '',
+    scrollTop: 0
+  }
+}
+
+const sessions = ref<ChatSession[]>([createSession()])
+const activeSessionKey = ref(sessions.value[0]!.key)
+const activeSession = computed(
+  () => sessions.value.find((session) => session.key === activeSessionKey.value) || sessions.value[0]!
+)
+const turns = computed(() => activeSession.value.turns)
 
 function toModel(participant: ChatParticipantConfig): Model {
   return {
@@ -106,16 +134,22 @@ async function loadModels() {
 
 onMounted(loadModels)
 
-const input = ref('')
-const conversationId = ref<string | null>(null)
-const streamController = ref<AbortController | null>(null)
-const chatBusy = computed(() =>
-  turns.value.some((turn) =>
+const input = computed({
+  get: () => activeSession.value.draft,
+  set: (value: string) => {
+    activeSession.value.draft = value
+  }
+})
+
+function sessionBusy(session: ChatSession) {
+  return session.turns.some((turn) =>
     turn.models.some(
       (model) => model.status === 'waiting' || model.status === 'streaming'
     )
   )
-)
+}
+
+const chatBusy = computed(() => sessionBusy(activeSession.value))
 
 const secPanel = ref(false)
 const summaryVisible = ref(false)
@@ -128,15 +162,21 @@ const expandVisible = ref(false)
 const expandModel = ref<Model | null>(null)
 
 function findModelByMessage(messageId: string) {
-  for (const turn of turns.value) {
-    const model = turn.models.find((item) => item.messageId === messageId)
-    if (model) return model
+  for (const session of sessions.value) {
+    for (const turn of session.turns) {
+      const model = turn.models.find((item) => item.messageId === messageId)
+      if (model) return model
+    }
   }
   return undefined
 }
 
 function findTurnForModel(model: Model) {
-  return turns.value.find((turn) => turn.models.includes(model))
+  for (const session of sessions.value) {
+    const turn = session.turns.find((item) => item.models.includes(model))
+    if (turn) return { session, turn }
+  }
+  return null
 }
 
 function setBodyRef(key: string, element: unknown) {
@@ -162,10 +202,10 @@ function scrollPageToLatest(force = false) {
   })
 }
 
-function createStreamHandlers(turn: ChatTurn): ChatStreamHandlers {
+function createStreamHandlers(session: ChatSession, turn: ChatTurn): ChatStreamHandlers {
   return {
     onStart(event) {
-      conversationId.value = event.conversationId
+      session.conversationId = event.conversationId
       for (const assistant of event.assistants) {
         const model = turn.models.find(
           (item) =>
@@ -201,8 +241,8 @@ function createStreamHandlers(turn: ChatTurn): ChatStreamHandlers {
       model.error = event.message
     },
     onTurnDone() {
-      streamController.value = null
-      scrollPageToLatest()
+      streamControllers.delete(session.key)
+      if (session.key === activeSessionKey.value) scrollPageToLatest()
     }
   }
 }
@@ -221,6 +261,7 @@ async function send() {
     ElMessage.warning('管理员尚未启用可用的 AI 模型')
     return
   }
+  const session = activeSession.value
   input.value = ''
   const turnKey = `turn-${++turnSequence}`
   const turn: ChatTurn = {
@@ -228,14 +269,17 @@ async function send() {
     question: text,
     models: participantTemplates.value.map((template) => modelForTurn(template, turnKey))
   }
-  turns.value.push(turn)
+  session.turns.push(turn)
+  if (session.title === '新会话') {
+    session.title = text.replace(/\s+/g, ' ').slice(0, 24) || '新会话'
+  }
   scrollPageToLatest(true)
   const controller = new AbortController()
-  streamController.value = controller
+  streamControllers.set(session.key, controller)
   try {
     await streamChatTurn(
-      { content: text, conversationId: conversationId.value },
-      createStreamHandlers(turn),
+      { content: text, conversationId: session.conversationId },
+      createStreamHandlers(session, turn),
       controller.signal
     )
   } catch (error) {
@@ -257,14 +301,18 @@ async function send() {
       ElMessage.error(message)
     }
   } finally {
-    streamController.value = null
+    if (streamControllers.get(session.key) === controller) {
+      streamControllers.delete(session.key)
+    }
   }
 }
 
 async function retryModel(model: Model) {
   if (!model.messageId || chatBusy.value) return
-  const turn = findTurnForModel(model)
-  if (!turn) return
+  const located = findTurnForModel(model)
+  if (!located) return
+  const { session, turn } = located
+  if (sessionBusy(session)) return
   model.content = ''
   model.error = ''
   model.status = 'streaming'
@@ -272,23 +320,30 @@ async function retryModel(model: Model) {
   model.outputTokens = 0
   model.cost = 0
   const controller = new AbortController()
-  streamController.value = controller
+  streamControllers.set(session.key, controller)
   try {
-    await retryChatMessage(model.messageId, createStreamHandlers(turn), controller.signal)
+    await retryChatMessage(
+      model.messageId,
+      createStreamHandlers(session, turn),
+      controller.signal
+    )
   } catch (error) {
     if (!controller.signal.aborted) {
       model.status = 'failed'
       model.error = error instanceof Error ? error.message : '重试失败，请稍后重试'
     }
   } finally {
-    streamController.value = null
+    if (streamControllers.get(session.key) === controller) {
+      streamControllers.delete(session.key)
+    }
   }
 }
 
 function stopGeneration() {
-  streamController.value?.abort()
-  streamController.value = null
-  for (const turn of turns.value) {
+  const session = activeSession.value
+  streamControllers.get(session.key)?.abort()
+  streamControllers.delete(session.key)
+  for (const turn of session.turns) {
     for (const model of turn.models) {
       if (model.status === 'waiting' || model.status === 'streaming') {
         model.status = 'stopped'
@@ -298,12 +353,45 @@ function stopGeneration() {
   }
 }
 
-function newConversation() {
-  stopGeneration()
-  conversationId.value = null
-  turns.value = []
-  input.value = ''
+function saveScrollPosition() {
+  if (chatMain.value) activeSession.value.scrollTop = chatMain.value.scrollTop
+}
+
+function switchSession(key: string) {
+  if (key === activeSessionKey.value) return
+  saveScrollPosition()
+  activeSessionKey.value = key
   bodyRefs.clear()
+  nextTick(() => {
+    if (chatMain.value) chatMain.value.scrollTop = activeSession.value.scrollTop
+  })
+}
+
+function closeSession(key: string) {
+  const index = sessions.value.findIndex((session) => session.key === key)
+  if (index < 0) return
+  streamControllers.get(key)?.abort()
+  streamControllers.delete(key)
+  sessions.value.splice(index, 1)
+  if (!sessions.value.length) sessions.value.push(createSession())
+  if (key === activeSessionKey.value) {
+    const nextIndex = Math.min(index, sessions.value.length - 1)
+    activeSessionKey.value = sessions.value[nextIndex]!.key
+    bodyRefs.clear()
+    nextTick(() => {
+      if (chatMain.value) chatMain.value.scrollTop = activeSession.value.scrollTop
+    })
+  }
+}
+
+function newConversation() {
+  const session = createSession()
+  sessions.value.push(session)
+  activeSessionKey.value = session.key
+  bodyRefs.clear()
+  nextTick(() => {
+    if (chatMain.value) chatMain.value.scrollTop = 0
+  })
 }
 
 function startSummary() {
@@ -384,7 +472,21 @@ function statusText(model: Model) {
   <div class="chat-page">
     <header class="topbar">
       <el-button type="primary" size="small" @click="newConversation">＋ 新建</el-button>
-      <span class="title">多 AI 并行对话平台第一版功能讨论</span>
+      <div class="session-tabs">
+        <button
+          v-for="session in sessions"
+          :key="session.key"
+          :class="['session-tab', { active: session.key === activeSessionKey }]"
+          @click="switchSession(session.key)"
+        >
+          <span class="tab-title">{{ session.title }}</span>
+          <span
+            class="tab-close"
+            title="关闭会话"
+            @click.stop="closeSession(session.key)"
+          >×</span>
+        </button>
+      </div>
       <span class="spacer" />
       <el-dropdown @command="handleMenu">
         <el-button text>⋯</el-button>
@@ -403,7 +505,7 @@ function statusText(model: Model) {
       <div class="avatar">我</div>
     </header>
 
-    <main ref="chatMain" class="chat-main">
+    <main ref="chatMain" class="chat-main" @scroll.passive="saveScrollPosition">
       <div class="conversation">
         <div v-if="modelsLoading" class="chat-empty">正在加载可用的 AI…</div>
         <el-empty
@@ -595,18 +697,100 @@ function statusText(model: Model) {
 }
 
 .topbar {
-  height: 50px;
+  height: 52px;
   display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 0 18px;
-  background: #fff;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 7px 12px 0;
+  background: #e8ecf2;
   border-bottom: 1px solid var(--border);
 }
 
-.title {
-  font-weight: 600;
-  font-size: 14px;
+.topbar > .el-button {
+  margin-bottom: 9px;
+  flex: none;
+}
+
+.topbar > .el-dropdown,
+.topbar > .avatar {
+  margin-bottom: 9px;
+}
+
+.session-tabs {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  min-width: 0;
+  max-width: min(780px, 70vw);
+  height: 45px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.session-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.session-tab {
+  position: relative;
+  flex: 0 1 220px;
+  min-width: 150px;
+  max-width: 280px;
+  height: 38px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 7px 0 13px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 10px 10px 0 0;
+  background: #f5f6f8;
+  color: var(--text-2);
+  cursor: pointer;
+  font: inherit;
+}
+
+.session-tab:hover {
+  background: #fafbfc;
+}
+
+.session-tab.active {
+  background: #fff;
+  color: var(--text-1);
+  border-color: var(--border);
+}
+
+.tab-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  text-align: left;
+}
+
+.tab-close {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  opacity: 0;
+  font-size: 16px;
+  line-height: 1;
+  transition: opacity 0.12s ease, background 0.12s ease;
+}
+
+.session-tab:hover .tab-close {
+  opacity: 1;
+}
+
+.tab-close:hover {
+  background: #dfe3e9;
+  color: #b33b3b;
 }
 
 .spacer {
@@ -634,8 +818,8 @@ function statusText(model: Model) {
 }
 
 .conversation {
-  width: 94%;
-  margin: 0 auto;
+  width: 95%;
+  margin: 0;
 }
 
 .chat-empty {
