@@ -60,12 +60,53 @@ export interface StoredConversation {
     turnId: string
     question: string
     createdAt: string
+    attachments: Array<{
+      fileName: string
+      mimeType: string
+      sizeBytes: number
+      status: 'ok' | 'failed'
+      error: string | null
+    }>
     answers: StoredConversationAnswer[]
   }>
 }
 
 export function getConversation(conversationId: string) {
   return api.get<StoredConversation>(`/chat/conversations/${conversationId}`)
+}
+
+export interface ChatAttachmentPayload {
+  fileName: string
+  mimeType: string
+  sizeBytes: number
+  text?: string
+  status: 'ok' | 'failed'
+  error?: string
+}
+
+export async function parseAttachment(file: File) {
+  const baseUrl = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '')
+  const form = new FormData()
+  form.append('file', file)
+  const response = await fetch(`${baseUrl}/chat/attachments/parse`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${getAuthToken() || ''}`
+    },
+    body: form
+  })
+  const data = await response.json().catch(() => null)
+  if (!response.ok) {
+    throw new Error(data?.message || `附件解析失败（HTTP ${response.status}）`)
+  }
+  return data as {
+    fileName: string
+    mimeType: string
+    sizeBytes: number
+    method: 'text' | 'ocr'
+    pages: number
+    text: string
+  }
 }
 
 export interface ChatStreamHandlers {
@@ -172,7 +213,11 @@ async function streamSse(
 }
 
 export function streamChatTurn(
-  payload: { content: string; conversationId: string | null },
+  payload: {
+    content: string
+    conversationId: string | null
+    attachments?: ChatAttachmentPayload[]
+  },
   handlers: ChatStreamHandlers,
   signal?: AbortSignal
 ) {

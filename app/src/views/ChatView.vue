@@ -8,8 +8,10 @@ import { useAuthStore } from '@/stores/auth'
 import {
   api,
   getConversation,
+  parseAttachment,
   retryChatMessage,
   streamChatTurn,
+  type ChatAttachmentPayload,
   type ChatParticipantConfig,
   type StoredConversation,
   type ChatStreamHandlers
@@ -45,7 +47,25 @@ const providerColors: Record<string, string> = {
 interface ChatTurn {
   key: string
   question: string
+  attachments: Array<{
+    fileName: string
+    mimeType: string
+    sizeBytes: number
+    status: 'ok' | 'failed'
+    error?: string | null
+  }>
   models: Model[]
+}
+
+interface PendingAttachment {
+  id: string
+  file: File
+  fileName: string
+  mimeType: string
+  sizeBytes: number
+  status: 'parsing' | 'ready' | 'failed'
+  text: string
+  error: string
 }
 
 interface ChatSession {
@@ -151,6 +171,7 @@ function hydrateSession(
     return {
       key: turnKey,
       question: turn.question,
+      attachments: turn.attachments || [],
       models: turn.answers.map((answer) => savedModel(answer, turnKey))
     }
   })
@@ -263,6 +284,12 @@ onMounted(async () => {
   await restoreSessionTabs()
 })
 
+const attachmentInput = ref<HTMLInputElement | null>(null)
+const pendingAttachments = ref<PendingAttachment[]>([])
+const attachmentBusy = computed(() =>
+  pendingAttachments.value.some((attachment) => attachment.status === 'parsing')
+)
+
 const input = computed({
   get: () => activeSession.value.draft,
   set: (value: string) => {
@@ -279,6 +306,103 @@ function sessionBusy(session: ChatSession) {
 }
 
 const chatBusy = computed(() => sessionBusy(activeSession.value))
+
+function formatFileSize(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
+
+async function spreadsheetText(file: File) {
+  const ExcelJS = (await import('exceljs')).default
+  const workbook = new ExcelJS.Workbook()
+  await workbook.xlsx.load(await file.arrayBuffer())
+  const lines: string[] = []
+  for (const sheet of workbook.worksheets) {
+    lines.push(`## 工作表：${sheet.name}`)
+    const maxRows = Math.min(sheet.actualRowCount || sheet.rowCount || 0, 5000)
+    for (let rowIndex = 1; rowIndex <= maxRows; rowIndex += 1) {
+      const row = sheet.getRow(rowIndex)
+      const values = (row.values as unknown[])
+        .slice(1)
+        .map((value) => String(value ?? '').replace(/\t/g, ' '))
+      if (values.some(Boolean)) lines.push(values.join('\t'))
+      if (lines.join('\n').length >= 60_000) break
+    }
+    if (lines.join('\n').length >= 60_000) break
+  }
+  return lines.join('\n').slice(0, 60_000)
+}
+
+async function parsePendingAttachment(item: PendingAttachment) {
+  item.status = 'parsing'
+  item.error = ''
+  try {
+    if (/\.xlsx$/i.test(item.fileName)) {
+      const text = await spreadsheetText(item.file)
+      if (!text.trim()) throw new Error('表格中没有可读取的内容')
+      item.text = text
+    } else {
+      const parsed = await parseAttachment(item.file)
+      item.text = parsed.text
+      item.mimeType = parsed.mimeType || item.mimeType
+    }
+    item.status = 'ready'
+  } catch (error) {
+    item.status = 'failed'
+    item.error = error instanceof Error ? error.message : '附件解析失败'
+  }
+}
+
+async function handleAttachmentSelection(event: Event) {
+  const picker = event.target as HTMLInputElement
+  const selected = Array.from(picker.files || [])
+  picker.value = ''
+  if (!selected.length) return
+
+  const availableSlots = Math.max(0, 5 - pendingAttachments.value.length)
+  if (selected.length > availableSlots) {
+    ElMessage.warning('每次最多上传 5 个附件')
+  }
+  let totalBytes = pendingAttachments.value.reduce(
+    (sum, attachment) => sum + attachment.sizeBytes,
+    0
+  )
+  const accepted: PendingAttachment[] = []
+  for (const file of selected.slice(0, availableSlots)) {
+    if (file.size > 30 * 1024 * 1024) {
+      ElMessage.warning(`${file.name} 超过 30MB，已跳过`)
+      continue
+    }
+    if (totalBytes + file.size > 30 * 1024 * 1024) {
+      ElMessage.warning('附件合计不能超过 30MB')
+      break
+    }
+    totalBytes += file.size
+    accepted.push({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      file,
+      fileName: file.name,
+      mimeType: file.type || 'application/octet-stream',
+      sizeBytes: file.size,
+      status: 'parsing',
+      text: '',
+      error: ''
+    })
+  }
+  pendingAttachments.value.push(...accepted)
+  await Promise.all(accepted.map(parsePendingAttachment))
+}
+
+function chooseAttachments() {
+  attachmentInput.value?.click()
+}
+
+function removePendingAttachment(id: string) {
+  pendingAttachments.value = pendingAttachments.value.filter(
+    (attachment) => attachment.id !== id
+  )
+}
 
 const secPanel = ref(false)
 const summaryVisible = ref(false)
@@ -391,8 +515,16 @@ function createStreamHandlers(session: ChatSession, turn: ChatTurn): ChatStreamH
 
 async function send() {
   const text = input.value.trim()
-  if (!text) {
-    ElMessage.warning('请输入消息内容')
+  if (!text && !pendingAttachments.value.length) {
+    ElMessage.warning('请输入消息或添加附件')
+    return
+  }
+  if (attachmentBusy.value) {
+    ElMessage.warning('附件仍在转换中，请稍候')
+    return
+  }
+  if (pendingAttachments.value.some((attachment) => attachment.status === 'failed')) {
+    ElMessage.warning('有附件转换失败，请移除后再发送')
     return
   }
   if (chatBusy.value) {
@@ -404,23 +536,44 @@ async function send() {
     return
   }
   const session = activeSession.value
+  const attachments = pendingAttachments.value.map(
+    (attachment): ChatAttachmentPayload => ({
+      fileName: attachment.fileName,
+      mimeType: attachment.mimeType,
+      sizeBytes: attachment.sizeBytes,
+      text: attachment.text,
+      status: 'ok'
+    })
+  )
+  const question = text || '请分析我上传的附件。'
   input.value = ''
   const turnKey = `turn-${++turnSequence}`
   const turn: ChatTurn = {
     key: turnKey,
-    question: text,
+    question,
+    attachments: attachments.map(({ fileName, mimeType, sizeBytes, status }) => ({
+      fileName,
+      mimeType,
+      sizeBytes,
+      status
+    })),
     models: participantTemplates.value.map((template) => modelForTurn(template, turnKey))
   }
   session.turns.push(turn)
   if (session.title === '新会话') {
-    session.title = text.replace(/\s+/g, ' ').slice(0, 24) || '新会话'
+    session.title = question.replace(/\s+/g, ' ').slice(0, 24) || '新会话'
   }
+  pendingAttachments.value = []
   scrollPageToLatest(true)
   const controller = new AbortController()
   streamControllers.set(session.key, controller)
   try {
     await streamChatTurn(
-      { content: text, conversationId: session.conversationId },
+      {
+        content: question,
+        conversationId: session.conversationId,
+        attachments
+      },
       createStreamHandlers(session, turn),
       controller.signal
     )
@@ -503,6 +656,7 @@ function switchSession(key: string) {
   if (key === activeSessionKey.value) return
   saveScrollPosition()
   activeSessionKey.value = key
+  pendingAttachments.value = []
   bodyRefs.clear()
   nextTick(() => {
     if (chatMain.value) chatMain.value.scrollTop = activeSession.value.scrollTop
@@ -519,6 +673,7 @@ function closeSession(key: string) {
   if (key === activeSessionKey.value) {
     const nextIndex = Math.min(index, sessions.value.length - 1)
     activeSessionKey.value = sessions.value[nextIndex]!.key
+    pendingAttachments.value = []
     bodyRefs.clear()
     nextTick(() => {
       if (chatMain.value) chatMain.value.scrollTop = activeSession.value.scrollTop
@@ -530,6 +685,7 @@ function newConversation() {
   const session = createSession()
   sessions.value.push(session)
   activeSessionKey.value = session.key
+  pendingAttachments.value = []
   bodyRefs.clear()
   nextTick(() => {
     if (chatMain.value) chatMain.value.scrollTop = 0
@@ -667,7 +823,15 @@ function statusText(model: Model) {
 
         <section v-for="turn in turns" :key="turn.key" class="turn-block">
           <div class="user-row">
-            <div class="user-bubble">{{ turn.question }}</div>
+            <div class="user-message-col">
+              <div class="user-bubble">{{ turn.question }}</div>
+              <div v-if="turn.attachments.length" class="user-attachments">
+                <span v-for="attachment in turn.attachments" :key="attachment.fileName">
+                  <i>▧</i>{{ attachment.fileName }}
+                  <small>{{ formatFileSize(attachment.sizeBytes) }}</small>
+                </span>
+              </div>
+            </div>
             <div class="user-avatar">我</div>
           </div>
 
@@ -708,9 +872,13 @@ function statusText(model: Model) {
                   <span :class="['status-label', m.status]">
                     <span class="status-dot" />{{ statusText(m) }}
                   </span>
-                  <span v-if="m.searchStatus === 'searching'" class="web-status searching">🌐 联网中</span>
-                  <span v-else-if="m.searchStatus === 'done'" class="web-status done">🌐 已联网</span>
-                  <span v-else-if="m.searchStatus === 'failed'" class="web-status failed">🌐 搜索失败</span>
+                  <span
+                    v-if="m.searchStatus !== 'idle'"
+                    :class="['web-status', m.searchStatus]"
+                    :title="m.searchStatus === 'searching' ? '正在联网搜索' : m.searchStatus === 'done' ? '已完成联网搜索' : '联网搜索失败'"
+                  >
+                    <i class="web-dot" />网
+                  </span>
                   <span class="spacer" />
                   <span v-if="m.status === 'completed'">
                     {{ (m.inputTokens + m.outputTokens).toLocaleString() }} tokens
@@ -733,8 +901,29 @@ function statusText(model: Model) {
     </main>
 
     <footer class="composer">
+      <input
+        ref="attachmentInput"
+        class="attachment-input"
+        type="file"
+        multiple
+        @change="handleAttachmentSelection"
+      />
+      <div v-if="pendingAttachments.length" class="attachment-strip">
+        <span
+          v-for="attachment in pendingAttachments"
+          :key="attachment.id"
+          :class="['attachment-chip', attachment.status]"
+        >
+          <b>▧</b>
+          <span class="attachment-name">{{ attachment.fileName }}</span>
+          <small v-if="attachment.status === 'parsing'">转换中…</small>
+          <small v-else-if="attachment.status === 'failed'">{{ attachment.error }}</small>
+          <small v-else>{{ formatFileSize(attachment.sizeBytes) }}</small>
+          <button title="移除附件" @click="removePendingAttachment(attachment.id)">×</button>
+        </span>
+      </div>
       <div class="composer-box">
-        <el-button circle size="small" title="添加附件">＋</el-button>
+        <el-button circle size="small" title="上传图片或文件" @click="chooseAttachments">＋</el-button>
         <el-input
           v-model="input"
           type="textarea"
@@ -743,7 +932,7 @@ function statusText(model: Model) {
           @keydown.enter.exact.prevent="send"
         />
         <el-button v-if="chatBusy" danger @click="stopGeneration">停止生成</el-button>
-        <el-button v-else type="primary" @click="send">发送</el-button>
+        <el-button v-else type="primary" :disabled="attachmentBusy" @click="send">发送</el-button>
       </div>
       <p class="hint">问题会同时发送给已启用的 AI；每张卡片逐字显示回答，单个模型失败不会影响其他模型。</p>
     </footer>
@@ -1040,8 +1229,16 @@ function statusText(model: Model) {
   margin-bottom: 12px;
 }
 
+.user-message-col {
+  max-width: 78%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+
 .user-bubble {
-  max-width: min(760px, 78%);
+  max-width: min(760px, 100%);
   background: #e7f7e9;
   color: #243b2b;
   border: 1px solid #d2ecd6;
@@ -1051,6 +1248,35 @@ function statusText(model: Model) {
   line-height: 1.65;
   white-space: pre-wrap;
   box-shadow: 0 2px 8px rgba(45, 91, 58, 0.05);
+}
+
+.user-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.user-attachments span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 300px;
+  padding: 4px 8px;
+  border: 1px solid #d5e7da;
+  border-radius: 8px;
+  background: #f4fbf5;
+  color: #345440;
+  font-size: 11.5px;
+}
+
+.user-attachments i {
+  font-style: normal;
+}
+
+.user-attachments small {
+  color: #779080;
+  font-size: 10.5px;
 }
 
 .user-avatar {
@@ -1089,8 +1315,8 @@ function statusText(model: Model) {
   border: 1px solid var(--border);
   border-radius: var(--radius-l);
   overflow: hidden;
-  height: min(54vh, 500px);
-  min-height: 340px;
+  height: clamp(420px, calc(100vh - 230px), 720px);
+  min-height: 420px;
 }
 
 .ai-head {
@@ -1187,25 +1413,31 @@ function statusText(model: Model) {
 }
 
 .web-status {
-  padding: 1px 5px;
-  border-radius: 999px;
-  font-size: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0;
+  font-size: 10.5px;
   white-space: nowrap;
 }
 
-.web-status.searching {
-  background: #fff7e5;
-  color: #a06a10;
+.web-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #c4cad3;
 }
 
-.web-status.done {
-  background: #eaf7ef;
-  color: #23834d;
+.web-status.searching .web-dot {
+  background: #d8a022;
 }
 
-.web-status.failed {
-  background: #fff1f1;
-  color: #b13d3d;
+.web-status.done .web-dot {
+  background: #28a65b;
+}
+
+.web-status.failed .web-dot {
+  background: #d14a4a;
 }
 
 .model-placeholder {
@@ -1248,6 +1480,75 @@ function statusText(model: Model) {
 .composer {
   padding: 8px 0 16px;
   background: var(--bg);
+}
+
+.attachment-input {
+  display: none;
+}
+
+.attachment-strip {
+  width: 94%;
+  margin: 0 auto 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: min(420px, 44vw);
+  height: 30px;
+  padding: 0 6px 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--text-2);
+  font-size: 11.5px;
+}
+
+.attachment-chip.failed {
+  border-color: #efcaca;
+  background: #fff8f8;
+}
+
+.attachment-chip.parsing {
+  border-color: #ead7a7;
+  background: #fffbf1;
+}
+
+.attachment-chip b {
+  color: var(--primary);
+  font-weight: 500;
+}
+
+.attachment-name {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment-chip small {
+  color: var(--text-3);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.attachment-chip button {
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.attachment-chip button:hover {
+  background: #e8ebef;
+  color: #b13d3d;
 }
 
 .chips {

@@ -160,6 +160,15 @@ interface ChatMessage {
   content: string;
 }
 
+interface IncomingAttachment {
+  fileName: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  text?: string;
+  status?: "ok" | "failed";
+  error?: string;
+}
+
 interface WebSearchResult {
   title?: string;
   url?: string;
@@ -259,7 +268,8 @@ async function createChatTurn(
   userId: string,
   content: string,
   conversationId: string | null,
-  participants: ChatParticipant[]
+  participants: ChatParticipant[],
+  attachments: IncomingAttachment[] = []
 ) {
   const client = await pool.connect();
   const turnId = crypto.randomUUID();
@@ -294,6 +304,28 @@ async function createChatTurn(
        returning id`,
       [activeConversationId, userId, turnId, content]
     );
+    for (const attachment of attachments.slice(0, 5)) {
+      const fileName = (attachment.fileName || "未命名附件").slice(0, 255);
+      const text = (attachment.text || "").slice(0, 60_000);
+      const parseStatus = attachment.status === "failed" ? "failed" : "ok";
+      await client.query(
+        `insert into app.attachments
+          (user_id, conversation_id, message_id, file_name, mime_type,
+           size_bytes, storage_path, extracted_text, parse_status, parse_error)
+         values ($1, $2, $3, $4, $5, $6, 'inline-extracted-text', $7, $8, $9)`,
+        [
+          userId,
+          activeConversationId,
+          userMessage.rows[0].id,
+          fileName,
+          attachment.mimeType || "application/octet-stream",
+          Math.max(0, Number(attachment.sizeBytes || 0)),
+          text,
+          parseStatus,
+          attachment.error || null
+        ]
+      );
+    }
 
     const assistants: StreamTarget[] = [];
     for (const participant of participants) {
@@ -338,14 +370,30 @@ async function createChatTurn(
 
 async function loadConversationHistory(conversationId: string) {
   const result = await pool.query(
-    `select role, provider_key, model_id, content, turn_id, created_at
+    `select role, provider_key, model_id, content, turn_id, created_at, attachments
        from (
-         select role, provider_key, model_id, content, turn_id, created_at
-           from app.messages
-          where conversation_id = $1
-            and content <> ''
-            and (role = 'user' or (role = 'assistant' and status = 'completed'))
-          order by created_at desc
+         select m.role, m.provider_key, m.model_id, m.content, m.turn_id, m.created_at,
+                coalesce(
+                  json_agg(
+                    json_build_object(
+                      'fileName', a.file_name,
+                      'mimeType', a.mime_type,
+                      'sizeBytes', a.size_bytes,
+                      'status', a.parse_status,
+                      'error', a.parse_error,
+                      'text', a.extracted_text
+                    )
+                    order by a.created_at
+                  ) filter (where a.id is not null),
+                  '[]'::json
+                ) as attachments
+           from app.messages m
+           left join app.attachments a on a.message_id = m.id
+          where m.conversation_id = $1
+            and m.content <> ''
+            and (m.role = 'user' or (m.role = 'assistant' and m.status = 'completed'))
+          group by m.id
+          order by m.created_at desc
           limit 80
        ) recent
       order by created_at`,
@@ -363,7 +411,25 @@ function messagesForParticipant(history: any[], target: ChatParticipant): ChatMe
           row.provider_key === target.providerKey &&
           row.model_id === target.modelId)
     )
-    .map((row) => ({ role: row.role as "user" | "assistant", content: row.content as string }));
+    .map((row) => {
+      const attachmentText =
+        row.role === "user" && Array.isArray(row.attachments)
+          ? row.attachments
+              .map((attachment: any) =>
+                attachment.status === "ok"
+                  ? `[附件：${attachment.fileName}]\n${attachment.text || ""}`
+                  : `[附件：${attachment.fileName}] 转换失败：${attachment.error || "无法读取"}`
+              )
+              .join("\n\n")
+              .slice(0, 80_000)
+          : "";
+      return {
+        role: row.role as "user" | "assistant",
+        content: attachmentText
+          ? `${row.content}\n\n以下是用户上传附件的内容：\n\n${attachmentText}`
+          : (row.content as string)
+      };
+    });
 
   const normalized: ChatMessage[] = [];
   for (const message of messages) {
@@ -395,7 +461,7 @@ function searchFailureMessage(error: unknown) {
   return "联网搜索暂时不可用";
 }
 
-async function searchWeb(query: string) {
+async function getDeepseekApiKey() {
   const provider = await pool.query(
     `select encrypted_api_key, key_nonce
        from app.ai_providers
@@ -406,10 +472,14 @@ async function searchWeb(query: string) {
   );
   const row = provider.rows[0];
   if (!row) throw new Error("SEARCH_NOT_CONFIGURED");
-  const apiKey = decryptText(
+  return decryptText(
     Buffer.from(row.encrypted_api_key),
     Buffer.from(row.key_nonce || [])
   );
+}
+
+async function searchWeb(query: string) {
+  const apiKey = await getDeepseekApiKey();
   const normalizedQuery = [...query.trim()].slice(0, 128).join("") || "最新信息";
   const response = await fetch("https://api.deepseek.com/v1/tools/search", {
     method: "POST",
@@ -462,6 +532,55 @@ function buildSearchContext(results: WebSearchResult[], errorMessage: string | n
     "以下结果由 DeepSeek 官方联网搜索接口刚刚返回，请交叉核对后使用，并保留来源链接：",
     ...items
   ].join("\n\n");
+}
+
+const TEXT_FILE_EXTENSIONS = new Set([
+  "txt", "md", "markdown", "csv", "tsv", "json", "xml", "yaml", "yml",
+  "html", "htm", "css", "scss", "js", "jsx", "ts", "tsx", "vue", "py",
+  "java", "go", "rs", "sql", "log", "ini", "conf", "toml", "sh"
+]);
+
+function fileExtension(name: string) {
+  return name.split(".").pop()?.toLowerCase() || "";
+}
+
+function normalizeExtractedText(value: string) {
+  return value
+    .replace(/<｜\/?ref｜>/g, "")
+    .replace(/<｜\/?box｜>\[\[[^\]]+\]\]/g, "")
+    .replace(/\u0000/g, "")
+    .trim()
+    .slice(0, 60_000);
+}
+
+async function parseWithDeepseekOcr(file: File) {
+  const apiKey = await getDeepseekApiKey();
+  const form = new FormData();
+  form.append("purpose", "text_recognition");
+  form.append(
+    "file",
+    new Blob([await file.arrayBuffer()], { type: file.type || "application/octet-stream" }),
+    file.name
+  );
+  const response = await fetch("https://api.deepseek.com/v1/tools/ocr", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${apiKey}` },
+    body: form,
+    signal: AbortSignal.timeout(180_000)
+  });
+  const raw = (await response.text()).trim();
+  if (!response.ok) throw new Error(`OCR_HTTP_${response.status}`);
+  const data = JSON.parse(raw) as {
+    error?: { message?: string };
+    pages?: Array<{ text?: string }>;
+    page_count?: number;
+  };
+  if (data.error) throw new Error(`OCR_FAILED:${data.error.message || "无法识别文件"}`);
+  const text = normalizeExtractedText(
+    (data.pages || []).map((page) => page.text || "").join("\n\n")
+  );
+  if (!text) throw new Error("OCR_EMPTY");
+  return { text, pages: Number(data.page_count || data.pages?.length || 0) };
 }
 
 function friendlyUpstreamError(error: unknown) {
@@ -850,6 +969,70 @@ app.get("/chat/config", async (c) => {
   }
 });
 
+app.post("/chat/attachments/parse", async (c) => {
+  const user = await requireUser(c);
+  if (!user) return c.json({ message: "未登录或账号已停用" }, 401);
+  let form: FormData;
+  try {
+    form = await c.req.formData();
+  } catch {
+    return c.json({ message: "附件上传格式不正确" }, 400);
+  }
+  const file = form.get("file");
+  if (!(file instanceof File)) {
+    return c.json({ message: "请选择要上传的文件" }, 400);
+  }
+  if (file.size > 30 * 1024 * 1024) {
+    return c.json({ message: "单个文件不能超过 30MB" }, 413);
+  }
+
+  try {
+    const extension = fileExtension(file.name);
+    const isText =
+      file.type.startsWith("text/") ||
+      file.type.includes("json") ||
+      file.type.includes("xml") ||
+      TEXT_FILE_EXTENSIONS.has(extension);
+    if (isText) {
+      const buffer = Buffer.from(await file.arrayBuffer());
+      if (buffer.includes(0)) throw new Error("BINARY_TEXT_FILE");
+      const text = normalizeExtractedText(buffer.toString("utf8"));
+      if (!text) throw new Error("EMPTY_TEXT_FILE");
+      return c.json({
+        fileName: file.name,
+        mimeType: file.type || "text/plain",
+        sizeBytes: file.size,
+        method: "text",
+        pages: 1,
+        text
+      });
+    }
+
+    const parsed = await parseWithDeepseekOcr(file);
+    return c.json({
+      fileName: file.name,
+      mimeType: file.type || "application/octet-stream",
+      sizeBytes: file.size,
+      method: "ocr",
+      pages: parsed.pages,
+      text: parsed.text
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    if (message.includes("NOT_CONFIGURED")) {
+      return c.json({ message: "DeepSeek 密钥未配置，无法转换该附件" }, 409);
+    }
+    if (message.includes("401")) return c.json({ message: "附件转换服务的密钥无效" }, 401);
+    if (message.includes("402")) return c.json({ message: "附件转换额度不足" }, 402);
+    if (message.includes("413")) return c.json({ message: "文件超过转换服务的体积限制" }, 413);
+    if (message.includes("429")) return c.json({ message: "附件转换请求过多，请稍后重试" }, 429);
+    return c.json(
+      { message: "该文件暂时无法解析，请尝试转换为 PDF、图片或文本后重新上传" },
+      422
+    );
+  }
+});
+
 app.get("/chat/conversations/:id", async (c) => {
   const user = await requireUser(c);
   if (!user) return c.json({ message: "未登录或账号已停用" }, 401);
@@ -867,11 +1050,26 @@ app.get("/chat/conversations/:id", async (c) => {
   if (!conversation) return c.json({ message: "对话不存在或已删除" }, 404);
 
   const messageResult = await pool.query(
-    `select id, turn_id, role, provider_key, model_id, content, status,
-            error_message, tokens_in, tokens_out, cost_estimated, created_at
-       from app.messages
-      where conversation_id = $1 and user_id = $2
-      order by created_at, id`,
+    `select m.id, m.turn_id, m.role, m.provider_key, m.model_id, m.content, m.status,
+            m.error_message, m.tokens_in, m.tokens_out, m.cost_estimated, m.created_at,
+            coalesce(
+              json_agg(
+                json_build_object(
+                  'fileName', a.file_name,
+                  'mimeType', a.mime_type,
+                  'sizeBytes', a.size_bytes,
+                  'status', a.parse_status,
+                  'error', a.parse_error
+                )
+                order by a.created_at
+              ) filter (where a.id is not null),
+              '[]'::json
+            ) as attachments
+       from app.messages m
+       left join app.attachments a on a.message_id = m.id
+      where m.conversation_id = $1 and m.user_id = $2
+      group by m.id
+      order by m.created_at, m.id`,
     [conversationId, user.id]
   );
   const messages = messageResult.rows;
@@ -880,6 +1078,7 @@ app.get("/chat/conversations/:id", async (c) => {
     turnId: question.turn_id,
     question: question.content,
     createdAt: question.created_at,
+    attachments: question.attachments,
     answers: messages
       .filter(
         (message: any) =>
@@ -916,7 +1115,11 @@ app.get("/chat/conversations/:id", async (c) => {
 app.post("/chat/stream", async (c) => {
   const user = await requireUser(c);
   if (!user) return c.json({ message: "未登录或账号已停用" }, 401);
-  let body: { content?: string; conversationId?: string | null };
+  let body: {
+    content?: string;
+    conversationId?: string | null;
+    attachments?: IncomingAttachment[];
+  };
   try {
     body = await c.req.json();
   } catch {
@@ -935,7 +1138,8 @@ app.post("/chat/stream", async (c) => {
       user.id,
       content,
       body.conversationId || null,
-      participants
+      participants,
+      Array.isArray(body.attachments) ? body.attachments : []
     );
     return streamAssistantTargets(
       c,
