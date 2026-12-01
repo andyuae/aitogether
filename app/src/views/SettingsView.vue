@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import dayjs from 'dayjs'
 import { api } from '@/api/client'
 
 const router = useRouter()
@@ -157,67 +158,216 @@ const summaryOptions = [
   { label: 'Kimi · kimi-k3', hint: '中文归纳自然' }
 ]
 
-const month = ref('2026-12')
-
-const daysInMonth = 31
-
-function makeDays(base: number, rate: number, seed: number) {
-  return Array.from({ length: daysInMonth }, (_, i) => {
-    const active = (i * 7 + seed) % 5 !== 3
-    const tokens = active ? base + ((i * 97 + seed * 53) % base) : 0
-    return { tokens, cost: Number((tokens * rate).toFixed(3)) }
-  })
-}
-
 interface UsageDay {
+  date: string
+  tokensIn: number
+  tokensOut: number
   tokens: number
   cost: number
+  calls: number
 }
 
 interface UsageModel {
+  providerKey: string
+  providerName: string
+  modelId: string
+  inputPrice: number | null
+  outputPrice: number | null
+  pricingConfigured: boolean
+  days: UsageDay[]
+  tokensIn: number
+  tokensOut: number
+  tokens: number
+  cost: number
+  calls: number
+}
+
+interface UsageTableRow {
   name: string
   days: UsageDay[]
   isTotal?: boolean
 }
 
-const usageModels: UsageModel[] = [
-  { name: 'ChatGPT · gpt-6.1-terra', days: makeDays(180, 0.000022, 1) },
-  { name: 'Gemini · gemini-3.8-flash', days: makeDays(170, 0.000011, 2) },
-  { name: 'DeepSeek · deepseek-flash', days: makeDays(160, 0.000003, 3) },
-  { name: 'Kimi · kimi-k3', days: makeDays(90, 0.000019, 4) },
-  { name: 'Anthropic · claude-opus-5-5', days: makeDays(200, 0.000003, 5) }
-]
+interface PriceModel {
+  providerKey: string
+  providerName: string
+  modelId: string
+  modelName: string
+  enabled: boolean
+  inputPrice: number
+  outputPrice: number
+}
+
+const month = ref(dayjs().format('YYYY-MM'))
+const monthOptions = Array.from({ length: 12 }, (_, index) =>
+  dayjs().subtract(index, 'month').format('YYYY-MM')
+)
+const daysInMonth = computed(() => dayjs(`${month.value}-01`).daysInMonth())
+const usageModels = ref<UsageModel[]>([])
+const usageLoading = ref(false)
+const pricingMissingModels = ref(0)
+const usageTotals = ref({
+  tokensIn: 0,
+  tokensOut: 0,
+  tokens: 0,
+  cost: 0,
+  calls: 0
+})
+
+function emptyUsageDay(date: string): UsageDay {
+  return { date, tokensIn: 0, tokensOut: 0, tokens: 0, cost: 0, calls: 0 }
+}
+
+function alignedDays(model: UsageModel) {
+  const byDate = new Map(model.days.map((day) => [day.date, day]))
+  return Array.from({ length: daysInMonth.value }, (_, index) => {
+    const date = dayjs(`${month.value}-01`).add(index, 'day').format('YYYY-MM-DD')
+    return byDate.get(date) || emptyUsageDay(date)
+  })
+}
 
 const totalDailyUsage = computed(() =>
-  Array.from({ length: daysInMonth }, (_, index) => ({
-    tokens: usageModels.reduce((sum, model) => sum + model.days[index].tokens, 0),
-    cost: Number(
-      usageModels.reduce((sum, model) => sum + model.days[index].cost, 0).toFixed(3)
+  Array.from({ length: daysInMonth.value }, (_, index) => {
+    const date = dayjs(`${month.value}-01`).add(index, 'day').format('YYYY-MM-DD')
+    return usageModels.value.reduce(
+      (total, model) => {
+        const day = model.days.find((item) => item.date === date)
+        if (!day) return total
+        return {
+          date,
+          tokensIn: total.tokensIn + day.tokensIn,
+          tokensOut: total.tokensOut + day.tokensOut,
+          tokens: total.tokens + day.tokens,
+          cost: total.cost + day.cost,
+          calls: total.calls + day.calls
+        }
+      },
+      emptyUsageDay(date)
     )
-  }))
+  })
 )
 
-const usageTableRows = computed<UsageModel[]>(() => [
-  ...usageModels,
-  { name: '总计（全部 AI）', days: totalDailyUsage.value, isTotal: true }
-])
+const usageTableRows = computed<UsageTableRow[]>(() => {
+  if (!usageModels.value.length) return []
+  return [
+    ...usageModels.value.map((model) => ({
+      name: `${model.providerName} · ${model.modelId}`,
+      days: alignedDays(model)
+    })),
+    { name: '总计（全部 AI）', days: totalDailyUsage.value, isTotal: true }
+  ]
+})
 
-const monthTotalTokens = computed(() =>
-  usageModels.reduce((sum, m) => sum + m.days.reduce((s, d) => s + d.tokens, 0), 0)
-)
-const monthTotalCost = computed(() =>
-  usageModels.reduce((sum, m) => sum + m.days.reduce((s, d) => s + d.cost, 0), 0)
-)
+const monthTotalTokens = computed(() => usageTotals.value.tokens)
+const monthTotalCost = computed(() => usageTotals.value.cost)
+const participatedModelCount = computed(() => usageModels.value.length)
 
-function rowTotal(days: Array<{ tokens: number }>) {
+async function loadUsage() {
+  usageLoading.value = true
+  try {
+    const data = await api.get<{
+      models: UsageModel[]
+      totals: typeof usageTotals.value
+      pricingMissingModels: number
+    }>(`/admin/usage?month=${encodeURIComponent(month.value)}`)
+    usageModels.value = data.models.map((model) => ({
+      ...model,
+      tokensIn: Number(model.tokensIn || 0),
+      tokensOut: Number(model.tokensOut || 0),
+      tokens: Number(model.tokens || 0),
+      cost: Number(model.cost || 0),
+      calls: Number(model.calls || 0),
+      days: model.days.map((day) => ({
+        ...day,
+        tokensIn: Number(day.tokensIn || 0),
+        tokensOut: Number(day.tokensOut || 0),
+        tokens: Number(day.tokens || 0),
+        cost: Number(day.cost || 0),
+        calls: Number(day.calls || 0)
+      }))
+    }))
+    usageTotals.value = {
+      tokensIn: Number(data.totals?.tokensIn || 0),
+      tokensOut: Number(data.totals?.tokensOut || 0),
+      tokens: Number(data.totals?.tokens || 0),
+      cost: Number(data.totals?.cost || 0),
+      calls: Number(data.totals?.calls || 0)
+    }
+    pricingMissingModels.value = Number(data.pricingMissingModels || 0)
+  } catch (error) {
+    const message =
+      (error as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+      '真实用量加载失败'
+    ElMessage.error(message)
+  } finally {
+    usageLoading.value = false
+  }
+}
+
+const priceVisible = ref(false)
+const priceLoading = ref(false)
+const priceSaving = ref(false)
+const priceModels = ref<PriceModel[]>([])
+
+async function openPriceSettings() {
+  priceVisible.value = true
+  priceLoading.value = true
+  try {
+    const data = await api.get<{
+      models: Array<Omit<PriceModel, 'inputPrice' | 'outputPrice'> & {
+        inputPrice: number | null
+        outputPrice: number | null
+      }>
+    }>('/admin/usage/pricing')
+    priceModels.value = data.models.map((model) => ({
+      ...model,
+      inputPrice: Number(model.inputPrice ?? 0),
+      outputPrice: Number(model.outputPrice ?? 0)
+    }))
+  } catch {
+    ElMessage.error('模型价格加载失败')
+  } finally {
+    priceLoading.value = false
+  }
+}
+
+async function savePrices() {
+  priceSaving.value = true
+  try {
+    await api.post('/admin/usage/pricing', {
+      prices: priceModels.value.map((model) => ({
+        providerKey: model.providerKey,
+        modelId: model.modelId,
+        inputPrice: Number(model.inputPrice),
+        outputPrice: Number(model.outputPrice)
+      }))
+    })
+    ElMessage.success('模型单价已保存，用量费用已按新单价重新计算')
+    priceVisible.value = false
+    await loadUsage()
+  } catch (error) {
+    const message =
+      (error as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+      '价格设置保存失败'
+    ElMessage.error(message)
+  } finally {
+    priceSaving.value = false
+  }
+}
+
+watch([activeTab, month], ([tab]) => {
+  if (tab === 'usage') void loadUsage()
+})
+
+function rowTotal(days: UsageDay[]) {
   return days.reduce((sum, d) => sum + d.tokens, 0)
 }
 
-function rowTotalCost(days: Array<{ cost: number }>) {
+function rowTotalCost(days: UsageDay[]) {
   return days.reduce((sum, d) => sum + d.cost, 0)
 }
 
-function usageRowClassName({ row }: { row: UsageModel }) {
+function usageRowClassName({ row }: { row: UsageTableRow }) {
   return row.isTotal ? 'usage-total-row' : ''
 }
 
@@ -382,24 +532,24 @@ const tabs: Array<{ key: Tab; label: string }> = [
           <div class="head">
             <h3>📊 用量统计</h3>
             <el-select v-model="month" style="width: 120px">
-              <el-option label="2026-12" value="2026-12" />
-              <el-option label="2026-11" value="2026-11" />
+              <el-option v-for="item in monthOptions" :key="item" :label="item" :value="item" />
             </el-select>
-            <el-button @click="ElMessage.info('价格设置（演示）')">价格设置</el-button>
+            <el-button @click="openPriceSettings">价格设置</el-button>
           </div>
 
           <div class="stats">
             <div class="stat"><small>本月 tokens</small><strong>{{ monthTotalTokens.toLocaleString() }}</strong></div>
             <div class="stat"><small>预计花费</small><strong>¥{{ monthTotalCost.toFixed(3) }}</strong></div>
-            <div class="stat"><small>参与模型</small><strong>{{ usageModels.length }}</strong></div>
+            <div class="stat"><small>参与模型</small><strong>{{ participatedModelCount }}</strong></div>
           </div>
 
-          <div class="month-table">
+          <div v-loading="usageLoading" class="month-table">
             <el-table
               :data="usageTableRows"
               :row-class-name="usageRowClassName"
               size="small"
               border
+              empty-text="本月还没有真实调用记录"
             >
               <el-table-column prop="name" label="模型" width="220" fixed />
               <el-table-column
@@ -424,8 +574,12 @@ const tabs: Array<{ key: Tab; label: string }> = [
               </el-table-column>
             </el-table>
           </div>
+          <p v-if="pricingMissingModels" class="muted small pricing-warning">
+            有 {{ pricingMissingModels }} 个已使用模型尚未配置单价，这些模型的费用暂按 0 显示。请点击「价格设置」补充。
+          </p>
           <p class="muted small">
-            数据保留最近 90 天；按北京时间自然日/自然月统计；费用为预估值，实际以平台账单为准。
+            数据来自真实 AI 调用记录，按北京时间自然日和自然月汇总。费用 = 实际返回的输入/输出 tokens ×
+            已配置单价；平台未返回 usage 时由服务端估算 tokens，实际账单可能因缓存、折扣和计费规则略有差异。
           </p>
         </section>
 
@@ -484,6 +638,56 @@ const tabs: Array<{ key: Tab; label: string }> = [
       <template #footer>
         <el-button @click="addVisible = false">取消</el-button>
         <el-button type="primary" @click="submitAddUser">创建用户</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="priceVisible" title="模型单价设置" width="760px">
+      <p class="muted dialog-help">
+        单价单位为「每百万 tokens」。请按各平台实际结算币种填写；费用会立即按本月真实调用量重新计算。
+      </p>
+      <el-table
+        v-loading="priceLoading"
+        :data="priceModels"
+        size="small"
+        border
+        empty-text="暂无可配置模型"
+      >
+        <el-table-column label="模型" min-width="240">
+          <template #default="scope">
+            <strong>{{ scope.row.providerName }} · {{ scope.row.modelId }}</strong>
+            <small v-if="!scope.row.enabled" class="muted">（当前未启用）</small>
+          </template>
+        </el-table-column>
+        <el-table-column label="输入单价" width="180">
+          <template #default="scope">
+            <el-input-number
+              v-model="scope.row.inputPrice"
+              :min="0"
+              :max="100000"
+              :precision="6"
+              :step="0.1"
+              size="small"
+              controls-position="right"
+            />
+          </template>
+        </el-table-column>
+        <el-table-column label="输出单价" width="180">
+          <template #default="scope">
+            <el-input-number
+              v-model="scope.row.outputPrice"
+              :min="0"
+              :max="100000"
+              :precision="6"
+              :step="0.1"
+              size="small"
+              controls-position="right"
+            />
+          </template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="priceVisible = false">取消</el-button>
+        <el-button type="primary" :loading="priceSaving" @click="savePrices">保存价格</el-button>
       </template>
     </el-dialog>
   </div>
@@ -722,6 +926,14 @@ const tabs: Array<{ key: Tab; label: string }> = [
 .cell-cost {
   color: var(--text-3);
   font-size: 10.5px;
+}
+
+.pricing-warning {
+  color: #b26a00;
+}
+
+.dialog-help {
+  margin: 0 0 12px;
 }
 
 @media (max-width: 900px) {

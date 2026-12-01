@@ -1964,4 +1964,251 @@ app.post("/providers/:key/settings", async (c) => {
   return c.json({ ok: true });
 });
 
+function shanghaiMonth(value: string | undefined) {
+  const parts = new Intl.DateTimeFormat("en", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit"
+  }).formatToParts(new Date());
+  const year = parts.find((part) => part.type === "year")?.value || "";
+  const monthPart = parts.find((part) => part.type === "month")?.value || "";
+  const fallback = `${year}-${monthPart}`;
+  const month = value || fallback;
+  return /^\d{4}-(0[1-9]|1[0-2])$/.test(month) ? month : null;
+}
+
+app.get("/admin/usage", async (c) => {
+  if (!(await requireAdmin(c))) return c.json({ message: "无权限" }, 403);
+  const month = shanghaiMonth(c.req.query("month"));
+  if (!month) return c.json({ message: "统计月份格式不正确" }, 400);
+
+  const result = await pool.query(
+    `with bounds as (
+       select
+         ($1::date::timestamp at time zone 'Asia/Shanghai') as start_at,
+         (($1::date + interval '1 month')::timestamp at time zone 'Asia/Shanghai') as end_at
+     )
+     select
+       u.provider_key,
+       coalesce(p.display_name, u.provider_key) as provider_name,
+       u.model_id,
+       m.input_price_per_million,
+       m.output_price_per_million,
+       to_char((u.created_at at time zone 'Asia/Shanghai')::date, 'YYYY-MM-DD') as usage_date,
+       sum(u.tokens_in)::bigint as tokens_in,
+       sum(u.tokens_out)::bigint as tokens_out,
+       sum(
+         (u.tokens_in * coalesce(m.input_price_per_million, 0) +
+          u.tokens_out * coalesce(m.output_price_per_million, 0)) / 1000000
+       )::numeric(18, 6) as cost,
+       count(*)::int as calls
+     from app.usage_records u
+     cross join bounds b
+     left join app.ai_providers p on p.provider_key = u.provider_key
+     left join app.ai_models m
+       on m.provider_id = p.id and m.model_id = u.model_id
+     where u.created_at >= b.start_at and u.created_at < b.end_at
+     group by
+       u.provider_key, p.display_name, u.model_id,
+       m.input_price_per_million, m.output_price_per_million,
+       (u.created_at at time zone 'Asia/Shanghai')::date
+     order by
+       case u.provider_key
+         when 'openai' then 1
+         when 'gemini' then 2
+         when 'deepseek' then 3
+         when 'kimi' then 4
+         when 'anthropic' then 5
+         else 99
+       end,
+       u.model_id,
+       usage_date`,
+    [`${month}-01`]
+  );
+
+  const models = new Map<string, any>();
+  for (const row of result.rows) {
+    const key = `${row.provider_key}\u0000${row.model_id}`;
+    let model = models.get(key);
+    if (!model) {
+      model = {
+        providerKey: row.provider_key,
+        providerName: row.provider_name,
+        modelId: row.model_id,
+        inputPrice:
+          row.input_price_per_million === null
+            ? null
+            : Number(row.input_price_per_million),
+        outputPrice:
+          row.output_price_per_million === null
+            ? null
+            : Number(row.output_price_per_million),
+        pricingConfigured:
+          row.input_price_per_million !== null &&
+          row.output_price_per_million !== null,
+        days: [],
+        tokensIn: 0,
+        tokensOut: 0,
+        tokens: 0,
+        cost: 0,
+        calls: 0
+      };
+      models.set(key, model);
+    }
+    const tokensIn = Number(row.tokens_in || 0);
+    const tokensOut = Number(row.tokens_out || 0);
+    const cost = Number(row.cost || 0);
+    const calls = Number(row.calls || 0);
+    model.days.push({
+      date: row.usage_date,
+      tokensIn,
+      tokensOut,
+      tokens: tokensIn + tokensOut,
+      cost,
+      calls
+    });
+    model.tokensIn += tokensIn;
+    model.tokensOut += tokensOut;
+    model.tokens += tokensIn + tokensOut;
+    model.cost += cost;
+    model.calls += calls;
+  }
+
+  const usageModels = [...models.values()].map((model) => ({
+    ...model,
+    cost: Number(model.cost.toFixed(6))
+  }));
+  const totals = usageModels.reduce(
+    (sum, model) => ({
+      tokensIn: sum.tokensIn + model.tokensIn,
+      tokensOut: sum.tokensOut + model.tokensOut,
+      tokens: sum.tokens + model.tokens,
+      cost: sum.cost + model.cost,
+      calls: sum.calls + model.calls
+    }),
+    { tokensIn: 0, tokensOut: 0, tokens: 0, cost: 0, calls: 0 }
+  );
+
+  return c.json({
+    month,
+    timezone: "Asia/Shanghai",
+    models: usageModels,
+    totals: { ...totals, cost: Number(totals.cost.toFixed(6)) },
+    pricingMissingModels: usageModels.filter((model) => !model.pricingConfigured).length
+  });
+});
+
+app.get("/admin/usage/pricing", async (c) => {
+  if (!(await requireAdmin(c))) return c.json({ message: "无权限" }, 403);
+  const result = await pool.query(
+    `select
+       p.provider_key,
+       coalesce(p.display_name, p.provider_key) as provider_name,
+       m.model_id,
+       coalesce(m.display_name, m.model_id) as model_name,
+       m.enabled,
+       m.input_price_per_million,
+       m.output_price_per_million
+     from app.ai_models m
+     join app.ai_providers p on p.id = m.provider_id
+     where p.key_configured = true
+     order by
+       case p.provider_key
+         when 'openai' then 1
+         when 'gemini' then 2
+         when 'deepseek' then 3
+         when 'kimi' then 4
+         when 'anthropic' then 5
+         else 99
+       end,
+       m.sort_order,
+       m.model_id`
+  );
+  return c.json({
+    models: result.rows.map((row) => ({
+      providerKey: row.provider_key,
+      providerName: row.provider_name,
+      modelId: row.model_id,
+      modelName: row.model_name,
+      enabled: row.enabled,
+      inputPrice:
+        row.input_price_per_million === null
+          ? null
+          : Number(row.input_price_per_million),
+      outputPrice:
+        row.output_price_per_million === null
+          ? null
+          : Number(row.output_price_per_million)
+    }))
+  });
+});
+
+app.post("/admin/usage/pricing", async (c) => {
+  if (!(await requireAdmin(c))) return c.json({ message: "无权限" }, 403);
+  let body: {
+    prices?: Array<{
+      providerKey?: string;
+      modelId?: string;
+      inputPrice?: number;
+      outputPrice?: number;
+    }>;
+  };
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ message: "价格设置格式不正确" }, 400);
+  }
+  if (!Array.isArray(body.prices) || !body.prices.length) {
+    return c.json({ message: "没有可保存的价格" }, 400);
+  }
+  if (body.prices.length > 200) {
+    return c.json({ message: "一次保存的模型数量过多" }, 400);
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("begin");
+    let updated = 0;
+    for (const item of body.prices) {
+      const providerKey = String(item.providerKey || "");
+      const modelId = String(item.modelId || "");
+      const inputPrice = Number(item.inputPrice);
+      const outputPrice = Number(item.outputPrice);
+      if (
+        !providerKey ||
+        !modelId ||
+        !Number.isFinite(inputPrice) ||
+        !Number.isFinite(outputPrice) ||
+        inputPrice < 0 ||
+        outputPrice < 0 ||
+        inputPrice > 100_000 ||
+        outputPrice > 100_000
+      ) {
+        throw new ChatRequestError(400, "模型价格格式不正确");
+      }
+      const result = await client.query(
+        `update app.ai_models m
+            set input_price_per_million = $3,
+                output_price_per_million = $4
+           from app.ai_providers p
+          where m.provider_id = p.id
+            and p.provider_key = $1
+            and m.model_id = $2`,
+        [providerKey, modelId, inputPrice, outputPrice]
+      );
+      updated += result.rowCount || 0;
+    }
+    await client.query("commit");
+    return c.json({ ok: true, updated });
+  } catch (error) {
+    await client.query("rollback");
+    if (error instanceof ChatRequestError) {
+      return c.json({ message: error.message }, error.status as any);
+    }
+    return c.json({ message: "价格设置保存失败" }, 500);
+  } finally {
+    client.release();
+  }
+});
+
 export default app;
