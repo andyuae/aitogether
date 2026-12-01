@@ -159,6 +159,10 @@ const monthTotalCost = computed(() =>
   usageModels.reduce((sum, m) => sum + m.days.reduce((s, d) => s + d.cost, 0), 0)
 )
 
+function rowTotal(days: Array<{ tokens: number }>) {
+  return days.reduce((sum, d) => sum + d.tokens, 0)
+}
+
 interface AppUser {
   username: string
   role: 'super_admin' | 'user'
@@ -334,7 +338,7 @@ const tabs: Array<{ key: Tab; label: string }> = [
               </el-table-column>
               <el-table-column label="合计" width="110" fixed="right">
                 <template #default="scope">
-                  <strong>{{ scope.row.days.reduce((s: number, x: { tokens: number }) => s + x.tokens, 0).toLocaleString() }}</strong>
+                  <strong>{{ rowTotal(scope.row.days).toLocaleString() }}</strong>
                 </template>
               </el-table-column>
             </el-table>
