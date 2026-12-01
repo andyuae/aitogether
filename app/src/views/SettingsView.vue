@@ -150,13 +150,95 @@ async function loadProviders() {
 
 onMounted(loadProviders)
 
-const summaryModel = ref('DeepSeek · deepseek-flash')
-const summaryOptions = [
-  { label: 'DeepSeek · deepseek-flash', hint: '推荐 · 长文本能力强、单次成本低' },
-  { label: 'Gemini · gemini-3.8-flash', hint: '长上下文，适合超长会议记录' },
-  { label: 'ChatGPT · gpt-6.1-terra', hint: '结构化表达稳定' },
-  { label: 'Kimi · kimi-k3', hint: '中文归纳自然' }
-]
+interface SummaryProvider {
+  key: string
+  name: string
+  configured: boolean
+  enabled: boolean
+  models: Array<{ modelId: string; enabled: boolean }>
+}
+
+const summaryProviders = ref<SummaryProvider[]>([])
+const summaryProviderKey = ref('')
+const summaryModelId = ref('')
+const summaryLoading = ref(false)
+const summarySaving = ref(false)
+const summaryModels = computed(
+  () =>
+    summaryProviders.value.find((provider) => provider.key === summaryProviderKey.value)
+      ?.models || []
+)
+
+function selectDefaultSummaryModel() {
+  const provider = summaryProviders.value.find(
+    (item) => item.key === summaryProviderKey.value
+  )
+  if (!provider) {
+    summaryModelId.value = ''
+    return
+  }
+  if (!provider.models.some((model) => model.modelId === summaryModelId.value && model.enabled)) {
+    summaryModelId.value =
+      provider.models.find((model) => model.enabled)?.modelId || ''
+  }
+}
+
+async function loadSummarySettings() {
+  summaryLoading.value = true
+  try {
+    const data = await api.get<{
+      providers: SummaryProvider[]
+      current: { providerKey: string; modelId: string } | null
+    }>('/admin/summary-settings')
+    summaryProviders.value = data.providers
+    if (data.current) {
+      summaryProviderKey.value = data.current.providerKey
+      summaryModelId.value = data.current.modelId
+    }
+    const currentProvider = summaryProviders.value.find(
+      (provider) => provider.key === summaryProviderKey.value
+    )
+    if (
+      !currentProvider ||
+      !currentProvider.models.some(
+        (model) => model.modelId === summaryModelId.value && model.enabled
+      )
+    ) {
+      const fallback = summaryProviders.value.find(
+        (provider) =>
+          provider.configured &&
+          provider.enabled &&
+          provider.models.some((model) => model.enabled)
+      )
+      summaryProviderKey.value = fallback?.key || summaryProviders.value[0]?.key || ''
+      summaryModelId.value = ''
+    }
+    selectDefaultSummaryModel()
+  } catch (error) {
+    ElMessage.error(apiErrorMessage(error, '小秘书设置加载失败'))
+  } finally {
+    summaryLoading.value = false
+  }
+}
+
+async function saveSummarySettings() {
+  if (!summaryProviderKey.value || !summaryModelId.value) {
+    ElMessage.warning('请选择服务商和模型')
+    return
+  }
+  summarySaving.value = true
+  try {
+    await api.post('/admin/summary-settings', {
+      providerKey: summaryProviderKey.value,
+      modelId: summaryModelId.value
+    })
+    ElMessage.success('小秘书总结模型已保存')
+  } catch (error) {
+    ElMessage.error(apiErrorMessage(error, '小秘书设置保存失败'))
+  } finally {
+    summarySaving.value = false
+  }
+}
 
 interface UsageDay {
   date: string
@@ -356,6 +438,7 @@ async function savePrices() {
 }
 
 watch([activeTab, month], ([tab]) => {
+  if (tab === 'secretary') void loadSummarySettings()
   if (tab === 'usage') void loadUsage()
   if (tab === 'users') void loadUsers()
 })
@@ -648,15 +731,54 @@ const tabs: Array<{ key: Tab; label: string }> = [
           <p class="muted">
             选择用于生成会议纪要的「总结模型」。只有点击「分析总结」时才调用一次，平时零费用。
           </p>
-          <el-radio-group v-model="summaryModel">
-            <div v-for="o in summaryOptions" :key="o.label" class="radio-card">
-              <el-radio :value="o.label">
-                <strong>{{ o.label }}</strong>
-                <small>{{ o.hint }}</small>
-              </el-radio>
-            </div>
-          </el-radio-group>
-          <el-button type="primary" class="mt" @click="ElMessage.success('小秘书设置已保存（演示）')">保存设置</el-button>
+          <div v-loading="summaryLoading" class="summary-config">
+            <label>
+              <span>服务商</span>
+              <el-select
+                v-model="summaryProviderKey"
+                placeholder="选择服务商"
+                @change="selectDefaultSummaryModel"
+              >
+                <el-option
+                  v-for="provider in summaryProviders"
+                  :key="provider.key"
+                  :label="provider.name"
+                  :value="provider.key"
+                  :disabled="!provider.configured || !provider.enabled"
+                >
+                  <span>{{ provider.name }}</span>
+                  <small v-if="!provider.configured">未配置密钥</small>
+                  <small v-else-if="!provider.enabled">已停用</small>
+                </el-option>
+              </el-select>
+            </label>
+            <label>
+              <span>模型</span>
+              <el-select
+                v-model="summaryModelId"
+                placeholder="选择模型"
+                :disabled="!summaryProviderKey"
+              >
+                <el-option
+                  v-for="model in summaryModels"
+                  :key="model.modelId"
+                  :label="model.modelId"
+                  :value="model.modelId"
+                  :disabled="!model.enabled"
+                />
+              </el-select>
+            </label>
+            <el-button
+              type="primary"
+              :loading="summarySaving"
+              @click="saveSummarySettings"
+            >
+              保存设置
+            </el-button>
+          </div>
+          <p class="muted small">
+            服务商和模型来自当前「AI 服务密钥配置」，新增或停用模型后这里会自动同步。
+          </p>
         </section>
 
         <section v-else-if="activeTab === 'usage'" class="panel">
@@ -1074,6 +1196,31 @@ const tabs: Array<{ key: Tab; label: string }> = [
   display: block;
   color: var(--text-3);
   font-size: 11.5px;
+}
+
+.summary-config {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+  min-height: 78px;
+}
+
+.summary-config label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 220px;
+}
+
+.summary-config label > span {
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.summary-config :deep(.el-select) {
+  width: 260px;
 }
 
 .mt {

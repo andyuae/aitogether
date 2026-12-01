@@ -2586,4 +2586,106 @@ app.post("/admin/usage/pricing", async (c) => {
   }
 });
 
+app.get("/admin/summary-settings", async (c) => {
+  if (!(await requireAdmin(c))) return c.json({ message: "无权限" }, 403);
+  const [providerResult, settingResult] = await Promise.all([
+    pool.query(
+      `select
+         p.provider_key,
+         coalesce(p.display_name, p.provider_key) as provider_name,
+         p.key_configured,
+         p.enabled,
+         m.model_id,
+         m.enabled as model_enabled,
+         m.sort_order
+       from app.ai_providers p
+       left join app.ai_models m on m.provider_id = p.id
+       order by
+         case p.provider_key
+           when 'openai' then 1
+           when 'gemini' then 2
+           when 'deepseek' then 3
+           when 'kimi' then 4
+           when 'anthropic' then 5
+           else 99
+         end,
+         m.sort_order,
+         m.model_id`
+    ),
+    pool.query(
+      `select value from app.app_settings where key = 'summary_model' limit 1`
+    )
+  ]);
+  const providers = new Map<string, any>();
+  for (const row of providerResult.rows) {
+    let provider = providers.get(row.provider_key);
+    if (!provider) {
+      provider = {
+        key: row.provider_key,
+        name: row.provider_name,
+        configured: Boolean(row.key_configured),
+        enabled: Boolean(row.enabled),
+        models: []
+      };
+      providers.set(row.provider_key, provider);
+    }
+    if (row.model_id) {
+      provider.models.push({
+        modelId: row.model_id,
+        enabled: Boolean(row.model_enabled)
+      });
+    }
+  }
+  const current = settingResult.rows[0]?.value as
+    | { providerKey?: string; modelId?: string }
+    | undefined;
+  return c.json({
+    providers: [...providers.values()],
+    current: current?.providerKey && current?.modelId
+      ? { providerKey: current.providerKey, modelId: current.modelId }
+      : null
+  });
+});
+
+app.post("/admin/summary-settings", async (c) => {
+  const admin = await requireAdmin(c);
+  if (!admin) return c.json({ message: "无权限" }, 403);
+  let body: { providerKey?: string; modelId?: string };
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ message: "小秘书设置格式不正确" }, 400);
+  }
+  const providerKey = String(body.providerKey || "");
+  const modelId = String(body.modelId || "");
+  if (!providerKey || !modelId) {
+    return c.json({ message: "请选择服务商和模型" }, 400);
+  }
+  const usable = await pool.query(
+    `select 1
+       from app.ai_providers p
+       join app.ai_models m on m.provider_id = p.id
+      where p.provider_key = $1
+        and m.model_id = $2
+        and p.key_configured = true
+        and p.enabled = true
+        and m.enabled = true
+      limit 1`,
+    [providerKey, modelId]
+  );
+  if (!usable.rows[0]) {
+    return c.json({ message: "所选服务商或模型当前不可用，请先在密钥配置中启用" }, 400);
+  }
+  await pool.query(
+    `insert into app.app_settings (key, value, updated_by, updated_at)
+     values ('summary_model', $1::jsonb, $2, now())
+     on conflict (key) do update
+       set value = excluded.value,
+           updated_by = excluded.updated_by,
+           updated_at = now()`,
+    [JSON.stringify({ providerKey, modelId }), admin.id]
+  );
+  return c.json({ ok: true, providerKey, modelId });
+});
+
 export default app;
