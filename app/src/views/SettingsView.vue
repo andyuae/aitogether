@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
@@ -56,13 +56,30 @@ const summaryOptions = [
 
 const month = ref('2026-12')
 
-const usageRows = [
-  { model: 'ChatGPT · gpt-6.1-terra', tokens: 3615, cost: 0.08 },
-  { model: 'Gemini · gemini-3.8-flash', tokens: 3600, cost: 0.04 },
-  { model: 'DeepSeek · deepseek-flash', tokens: 3372, cost: 0.009 },
-  { model: 'Kimi · kimi-k3', tokens: 261, cost: 0.005 },
-  { model: 'Anthropic · claude-opus-5-5', tokens: 5192, cost: 0.016 }
+const daysInMonth = 31
+
+function makeDays(base: number, rate: number, seed: number) {
+  return Array.from({ length: daysInMonth }, (_, i) => {
+    const active = (i * 7 + seed) % 5 !== 3
+    const tokens = active ? base + ((i * 97 + seed * 53) % base) : 0
+    return { tokens, cost: Number((tokens * rate).toFixed(3)) }
+  })
+}
+
+const usageModels = [
+  { name: 'ChatGPT · gpt-6.1-terra', days: makeDays(180, 0.000022, 1) },
+  { name: 'Gemini · gemini-3.8-flash', days: makeDays(170, 0.000011, 2) },
+  { name: 'DeepSeek · deepseek-flash', days: makeDays(160, 0.000003, 3) },
+  { name: 'Kimi · kimi-k3', days: makeDays(90, 0.000019, 4) },
+  { name: 'Anthropic · claude-opus-5-5', days: makeDays(200, 0.000003, 5) }
 ]
+
+const monthTotalTokens = computed(() =>
+  usageModels.reduce((sum, m) => sum + m.days.reduce((s, d) => s + d.tokens, 0), 0)
+)
+const monthTotalCost = computed(() =>
+  usageModels.reduce((sum, m) => sum + m.days.reduce((s, d) => s + d.cost, 0), 0)
+)
 
 interface AppUser {
   username: string
@@ -218,18 +235,35 @@ const tabs: Array<{ key: Tab; label: string }> = [
           </div>
 
           <div class="stats">
-            <div class="stat"><small>本月 tokens</small><strong>16,040</strong></div>
-            <div class="stat"><small>预计花费</small><strong>¥0.20</strong></div>
-            <div class="stat"><small>参与模型</small><strong>5</strong></div>
+            <div class="stat"><small>本月 tokens</small><strong>{{ monthTotalTokens.toLocaleString() }}</strong></div>
+            <div class="stat"><small>预计花费</small><strong>¥{{ monthTotalCost.toFixed(3) }}</strong></div>
+            <div class="stat"><small>参与模型</small><strong>{{ usageModels.length }}</strong></div>
           </div>
 
-          <el-table :data="usageRows" size="small">
-            <el-table-column prop="model" label="模型" min-width="220" />
-            <el-table-column prop="tokens" label="tokens" width="120" />
-            <el-table-column label="预估费用" width="120">
-              <template #default="scope">¥{{ scope.row.cost }}</template>
-            </el-table-column>
-          </el-table>
+          <div class="month-table">
+            <el-table :data="usageModels" size="small" border>
+              <el-table-column prop="name" label="模型" width="220" fixed />
+              <el-table-column
+                v-for="d in daysInMonth"
+                :key="d"
+                :label="String(d)"
+                width="86"
+              >
+                <template #default="scope">
+                  <template v-if="scope.row.days[d - 1].tokens">
+                    <div>{{ scope.row.days[d - 1].tokens.toLocaleString() }}</div>
+                    <div class="cell-cost">¥{{ scope.row.days[d - 1].cost }}</div>
+                  </template>
+                  <span v-else class="muted">—</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="合计" width="110" fixed="right">
+                <template #default="scope">
+                  <strong>{{ scope.row.days.reduce((s: number, x: { tokens: number }) => s + x.tokens, 0).toLocaleString() }}</strong>
+                </template>
+              </el-table-column>
+            </el-table>
+          </div>
           <p class="muted small">
             数据保留最近 90 天；按北京时间自然日/自然月统计；费用为预估值，实际以平台账单为准。
           </p>
@@ -457,6 +491,15 @@ const tabs: Array<{ key: Tab; label: string }> = [
   display: block;
   font-size: 19px;
   margin-top: 2px;
+}
+
+.month-table {
+  overflow-x: auto;
+}
+
+.cell-cost {
+  color: var(--text-3);
+  font-size: 10.5px;
 }
 
 @media (max-width: 900px) {
