@@ -44,6 +44,14 @@ const providerColors: Record<string, string> = {
   anthropic: '#d97757'
 }
 
+const providerOrder: Record<string, number> = {
+  openai: 1,
+  gemini: 2,
+  deepseek: 3,
+  kimi: 4,
+  anthropic: 5
+}
+
 interface ChatTurn {
   key: string
   question: string
@@ -172,7 +180,14 @@ function hydrateSession(
       key: turnKey,
       question: turn.question,
       attachments: turn.attachments || [],
-      models: turn.answers.map((answer) => savedModel(answer, turnKey))
+      models: [...turn.answers]
+        .sort(
+          (left, right) =>
+            (providerOrder[left.providerKey] || 99) -
+              (providerOrder[right.providerKey] || 99) ||
+            left.modelId.localeCompare(right.modelId)
+        )
+        .map((answer) => savedModel(answer, turnKey))
     }
   })
   return {
@@ -268,7 +283,14 @@ async function loadModels() {
   modelsLoading.value = true
   try {
     const data = await api.get<{ participants: ChatParticipantConfig[] }>('/chat/config')
-    participantTemplates.value = data.participants.map(toModel)
+    participantTemplates.value = [...data.participants]
+      .sort(
+        (left, right) =>
+          (providerOrder[left.providerKey] || 99) -
+            (providerOrder[right.providerKey] || 99) ||
+          left.modelId.localeCompare(right.modelId)
+      )
+      .map(toModel)
   } catch (error) {
     const message =
       (error as { response?: { data?: { message?: string } } })?.response?.data?.message ||

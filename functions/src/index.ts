@@ -223,7 +223,17 @@ async function loadEnabledParticipants() {
         and p.key_configured = true
         and p.encrypted_api_key is not null
         and m.enabled = true
-      order by p.created_at, p.provider_key, m.sort_order, m.model_id`
+      order by
+        case p.provider_key
+          when 'openai' then 1
+          when 'gemini' then 2
+          when 'deepseek' then 3
+          when 'kimi' then 4
+          when 'anthropic' then 5
+          else 99
+        end,
+        m.sort_order,
+        m.model_id`
   );
   return result.rows
     .filter((row: any) => safeProvider(row.provider_key))
@@ -1084,6 +1094,19 @@ app.get("/chat/conversations/:id", async (c) => {
         (message: any) =>
           message.role === "assistant" && message.turn_id === question.turn_id
       )
+      .sort((left: any, right: any) => {
+        const order: Record<string, number> = {
+          openai: 1,
+          gemini: 2,
+          deepseek: 3,
+          kimi: 4,
+          anthropic: 5
+        };
+        return (
+          (order[left.provider_key] || 99) - (order[right.provider_key] || 99) ||
+          String(left.model_id).localeCompare(String(right.model_id))
+        );
+      })
       .map((answer: any) => ({
         id: answer.id,
         providerKey: answer.provider_key,
