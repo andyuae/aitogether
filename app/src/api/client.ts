@@ -34,6 +34,40 @@ export interface ChatParticipantConfig {
   outputPrice: number
 }
 
+export interface StoredConversationAnswer {
+  id: string
+  providerKey: string
+  providerName: string
+  modelId: string
+  content: string
+  status: 'pending' | 'streaming' | 'completed' | 'failed' | 'stopped'
+  error: string | null
+  inputTokens: number
+  outputTokens: number
+  cost: number
+  createdAt: string
+}
+
+export interface StoredConversation {
+  conversation: {
+    id: string
+    title: string
+    createdAt: string
+    updatedAt: string
+    lastMessageAt: string | null
+  }
+  turns: Array<{
+    turnId: string
+    question: string
+    createdAt: string
+    answers: StoredConversationAnswer[]
+  }>
+}
+
+export function getConversation(conversationId: string) {
+  return api.get<StoredConversation>(`/chat/conversations/${conversationId}`)
+}
+
 export interface ChatStreamHandlers {
   onStart?: (event: {
     conversationId: string
@@ -44,6 +78,11 @@ export interface ChatStreamHandlers {
       providerName: string
       modelId: string
     }>
+  }) => void
+  onSearch?: (event: {
+    status: 'searching' | 'done' | 'failed'
+    count?: number
+    message?: string
   }) => void
   onDelta?: (event: {
     messageId: string
@@ -110,6 +149,7 @@ async function streamSse(
     if (!raw) return
     const data = JSON.parse(raw)
     if (eventName === 'start') handlers.onStart?.(data)
+    if (eventName === 'search') handlers.onSearch?.(data)
     if (eventName === 'delta') handlers.onDelta?.(data)
     if (eventName === 'done') handlers.onDone?.(data)
     if (eventName === 'error') handlers.onError?.(data)

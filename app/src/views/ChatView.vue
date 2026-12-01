@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import DOMPurify from 'dompurify'
@@ -7,9 +7,11 @@ import { marked } from 'marked'
 import { useAuthStore } from '@/stores/auth'
 import {
   api,
+  getConversation,
   retryChatMessage,
   streamChatTurn,
   type ChatParticipantConfig,
+  type StoredConversation,
   type ChatStreamHandlers
 } from '@/api/client'
 
@@ -25,6 +27,7 @@ interface Model {
   content: string
   messageId: string | null
   status: 'idle' | 'waiting' | 'streaming' | 'completed' | 'failed' | 'stopped'
+  searchStatus: 'idle' | 'searching' | 'done' | 'failed'
   error: string
   inputTokens: number
   outputTokens: number
@@ -79,6 +82,127 @@ const activeSession = computed(
   () => sessions.value.find((session) => session.key === activeSessionKey.value) || sessions.value[0]!
 )
 const turns = computed(() => activeSession.value.turns)
+const SESSION_STORAGE_KEY = 'aitogether-chat-tabs-v1'
+
+interface StoredSessionTab {
+  key: string
+  title: string
+  conversationId: string | null
+  draft: string
+  scrollTop: number
+}
+
+function saveSessionTabs() {
+  try {
+    const payload = {
+      activeSessionKey: activeSessionKey.value,
+      sessions: sessions.value.map(
+        (session): StoredSessionTab => ({
+          key: session.key,
+          title: session.title,
+          conversationId: session.conversationId,
+          draft: session.draft,
+          scrollTop: session.scrollTop
+        })
+      )
+    }
+    localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload))
+  } catch {
+    // 浏览器禁用本地存储时不影响当前会话使用
+  }
+}
+
+watch([sessions, activeSessionKey], saveSessionTabs, { deep: true })
+
+function savedModel(
+  answer: StoredConversation['turns'][number]['answers'][number],
+  turnKey: string
+): Model {
+  const status =
+    answer.status === 'pending' || answer.status === 'streaming'
+      ? 'stopped'
+      : answer.status
+  return {
+    key: `${turnKey}:${answer.providerKey}:${answer.modelId}`,
+    providerKey: answer.providerKey,
+    providerName: answer.providerName,
+    model: answer.modelId,
+    dot: providerColors[answer.providerKey] || '#64748b',
+    content: answer.content || '',
+    messageId: answer.id,
+    status,
+    searchStatus: answer.status === 'completed' ? 'done' : 'idle',
+    error:
+      status === 'stopped' && !answer.error
+        ? '上次回答因页面关闭而中断，可重试。'
+        : answer.error || '',
+    inputTokens: answer.inputTokens,
+    outputTokens: answer.outputTokens,
+    cost: answer.cost
+  }
+}
+
+function hydrateSession(
+  stored: StoredSessionTab,
+  data?: StoredConversation
+): ChatSession {
+  const restoredTurns: ChatTurn[] = (data?.turns || []).map((turn, index) => {
+    const turnKey = turn.turnId || `${stored.key}:turn-${index}`
+    return {
+      key: turnKey,
+      question: turn.question,
+      models: turn.answers.map((answer) => savedModel(answer, turnKey))
+    }
+  })
+  return {
+    key: stored.key,
+    title: data?.conversation.title || stored.title || '新会话',
+    conversationId: stored.conversationId,
+    turns: restoredTurns,
+    draft: stored.draft || '',
+    scrollTop: stored.scrollTop || 0
+  }
+}
+
+async function restoreSessionTabs() {
+  let saved: {
+    activeSessionKey?: string
+    sessions?: StoredSessionTab[]
+  } | null = null
+  try {
+    saved = JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY) || 'null')
+  } catch {
+    saved = null
+  }
+  if (!saved?.sessions?.length) return
+
+  const restored: ChatSession[] = []
+  for (const stored of saved.sessions.slice(0, 20)) {
+    if (!stored.conversationId) {
+      restored.push(hydrateSession(stored))
+      continue
+    }
+    try {
+      const data = await getConversation(stored.conversationId)
+      restored.push(hydrateSession(stored, data))
+    } catch {
+      restored.push(hydrateSession(stored))
+    }
+  }
+  if (!restored.length) return
+
+  sessions.value = restored
+  activeSessionKey.value =
+    restored.find((session) => session.key === saved.activeSessionKey)?.key ||
+    restored[0]!.key
+  for (const session of restored) {
+    const matched = Number(session.key.match(/(\d+)$/)?.[1] || 0)
+    sessionSequence = Math.max(sessionSequence, matched)
+  }
+  nextTick(() => {
+    if (chatMain.value) chatMain.value.scrollTop = activeSession.value.scrollTop
+  })
+}
 
 function toModel(participant: ChatParticipantConfig): Model {
   return {
@@ -90,6 +214,7 @@ function toModel(participant: ChatParticipantConfig): Model {
     content: '',
     messageId: null,
     status: 'idle',
+    searchStatus: 'idle',
     error: '',
     inputTokens: 0,
     outputTokens: 0,
@@ -104,6 +229,7 @@ function modelForTurn(template: Model, turnKey: string): Model {
     content: '',
     messageId: null,
     status: 'waiting',
+    searchStatus: 'searching',
     error: '',
     inputTokens: 0,
     outputTokens: 0,
@@ -132,7 +258,10 @@ async function loadModels() {
   }
 }
 
-onMounted(loadModels)
+onMounted(async () => {
+  await loadModels()
+  await restoreSessionTabs()
+})
 
 const input = computed({
   get: () => activeSession.value.draft,
@@ -215,6 +344,17 @@ function createStreamHandlers(session: ChatSession, turn: ChatTurn): ChatStreamH
         if (!model) continue
         model.messageId = assistant.messageId
         model.status = 'streaming'
+        model.searchStatus = 'searching'
+      }
+    },
+    onSearch(event) {
+      for (const model of turn.models) {
+        model.searchStatus =
+          event.status === 'searching'
+            ? 'searching'
+            : event.status === 'failed'
+              ? 'failed'
+              : 'done'
       }
     },
     onDelta(event) {
@@ -222,6 +362,7 @@ function createStreamHandlers(session: ChatSession, turn: ChatTurn): ChatStreamH
       if (!model) return
       model.content += event.text
       model.status = 'streaming'
+      model.searchStatus = 'done'
       scrollIfNearBottom(model)
     },
     onDone(event) {
@@ -232,6 +373,7 @@ function createStreamHandlers(session: ChatSession, turn: ChatTurn): ChatStreamH
       model.outputTokens = event.outputTokens
       model.cost = event.cost
       model.error = ''
+      model.searchStatus = 'done'
       scrollIfNearBottom(model)
     },
     onError(event) {
@@ -559,13 +701,16 @@ function statusText(model: Model) {
                     <el-button size="small" @click="retryModel(m)">重试</el-button>
                   </div>
                   <div v-else class="model-placeholder">
-                    {{ m.status === 'waiting' ? '已收到问题，等待模型开始回答…' : m.status === 'streaming' ? '正在生成回答…' : '发送消息后，这里会实时显示回答。' }}
+                    {{ m.searchStatus === 'searching' ? '正在联网搜索最新信息…' : m.status === 'waiting' ? '已收到问题，等待模型开始回答…' : m.status === 'streaming' ? '正在生成回答…' : '发送消息后，这里会实时显示回答。' }}
                   </div>
                 </div>
                 <footer class="ai-foot">
                   <span :class="['status-label', m.status]">
                     <span class="status-dot" />{{ statusText(m) }}
                   </span>
+                  <span v-if="m.searchStatus === 'searching'" class="web-status searching">🌐 联网中</span>
+                  <span v-else-if="m.searchStatus === 'done'" class="web-status done">🌐 已联网</span>
+                  <span v-else-if="m.searchStatus === 'failed'" class="web-status failed">🌐 搜索失败</span>
                   <span class="spacer" />
                   <span v-if="m.status === 'completed'">
                     {{ (m.inputTokens + m.outputTokens).toLocaleString() }} tokens
@@ -1039,6 +1184,28 @@ function statusText(model: Model) {
 
 .status-label.stopped .status-dot {
   background: #8a94a6;
+}
+
+.web-status {
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.web-status.searching {
+  background: #fff7e5;
+  color: #a06a10;
+}
+
+.web-status.done {
+  background: #eaf7ef;
+  color: #23834d;
+}
+
+.web-status.failed {
+  background: #fff1f1;
+  color: #b13d3d;
 }
 
 .model-placeholder {

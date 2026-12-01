@@ -160,6 +160,16 @@ interface ChatMessage {
   content: string;
 }
 
+interface WebSearchResult {
+  title?: string;
+  url?: string;
+  snippet?: string;
+  summary?: string;
+  site_name?: string | null;
+  date?: string | null;
+  authority?: number;
+}
+
 class ChatRequestError extends Error {
   constructor(
     public status: number,
@@ -216,7 +226,7 @@ async function loadRetryTarget(userId: string, messageId: string) {
     throw new ChatRequestError(400, "回答编号无效");
   }
   const result = await pool.query(
-    `select m.id as message_id, m.conversation_id, m.provider_key, m.model_id,
+    `select m.id as message_id, m.conversation_id, m.turn_id, m.provider_key, m.model_id,
             p.display_name, p.api_base_url, p.encrypted_api_key, p.key_nonce,
             am.input_price_per_million, am.output_price_per_million
        from app.messages m
@@ -237,6 +247,7 @@ async function loadRetryTarget(userId: string, messageId: string) {
   if (!row) throw new ChatRequestError(404, "该回答不可重试，请检查模型是否仍已启用");
   return {
     conversationId: row.conversation_id as string,
+    turnId: (row.turn_id || crypto.randomUUID()) as string,
     target: {
       ...mapParticipant({ ...row, provider_key: row.provider_key }),
       messageId: row.message_id
@@ -372,6 +383,87 @@ function estimateTokens(text: string) {
   return Math.max(1, Math.ceil(cjk + other / 4));
 }
 
+const BASE_SYSTEM_PROMPT =
+  "你是一名严谨、直接的 AI 助手。请使用与用户相同的语言回答，并使用清晰的 Markdown 排版。每次回答都必须优先参考服务端提供的联网搜索结果；引用事实时使用 Markdown 链接并标注来源。若搜索失败或搜索结果不足，必须明确说明无法核实实时信息，不得假装已经联网。";
+
+function searchFailureMessage(error: unknown) {
+  const message = error instanceof Error ? error.message : "";
+  if (message.includes("SEARCH_NOT_CONFIGURED")) return "DeepSeek 密钥尚未配置";
+  if (message.includes("401")) return "DeepSeek 密钥无法使用联网搜索";
+  if (message.includes("402")) return "联网搜索额度不足";
+  if (message.includes("429")) return "联网搜索请求过于频繁";
+  return "联网搜索暂时不可用";
+}
+
+async function searchWeb(query: string) {
+  const provider = await pool.query(
+    `select encrypted_api_key, key_nonce
+       from app.ai_providers
+      where provider_key = 'deepseek'
+        and key_configured = true
+        and encrypted_api_key is not null
+      limit 1`
+  );
+  const row = provider.rows[0];
+  if (!row) throw new Error("SEARCH_NOT_CONFIGURED");
+  const apiKey = decryptText(
+    Buffer.from(row.encrypted_api_key),
+    Buffer.from(row.key_nonce || [])
+  );
+  const normalizedQuery = [...query.trim()].slice(0, 128).join("") || "最新信息";
+  const response = await fetch("https://api.deepseek.com/v1/tools/search", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      query: normalizedQuery,
+      ori_question: normalizedQuery,
+      count: 6,
+      need_content: false
+    }),
+    signal: AbortSignal.timeout(30_000)
+  });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`HTTP ${response.status}`);
+  }
+  const data = (await response.json()) as { results?: WebSearchResult[] };
+  return Array.isArray(data.results) ? data.results.slice(0, 6) : [];
+}
+
+function buildSearchContext(results: WebSearchResult[], errorMessage: string | null) {
+  const now = new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Shanghai",
+    dateStyle: "full",
+    timeStyle: "medium"
+  }).format(new Date());
+  if (errorMessage) {
+    return `联网搜索状态：失败（${errorMessage}）。当前北京时间：${now}。本轮没有可用的实时网页结果，请明确告知用户暂时无法核实实时信息。`;
+  }
+  if (!results.length) {
+    return `联网搜索状态：已完成，但没有找到匹配结果。当前北京时间：${now}。请明确说明搜索结果不足，不得编造实时数据。`;
+  }
+  const items = results.map((item, index) => {
+    const summary = (item.summary || item.snippet || "").slice(0, 900);
+    return [
+      `[${index + 1}] ${item.title || "未命名网页"}`,
+      `来源：${item.url || "未提供"}`,
+      item.site_name ? `站点：${item.site_name}` : "",
+      item.date ? `发布时间：${item.date}` : "",
+      summary ? `摘要：${summary}` : ""
+    ]
+      .filter(Boolean)
+      .join("\n");
+  });
+  return [
+    `联网搜索状态：成功。当前北京时间：${now}。`,
+    "以下结果由 DeepSeek 官方联网搜索接口刚刚返回，请交叉核对后使用，并保留来源链接：",
+    ...items
+  ].join("\n\n");
+}
+
 function friendlyUpstreamError(error: unknown) {
   if (error instanceof ChatRequestError) return error.message;
   if (error instanceof Error && error.name === "AbortError") return "回答超时，请重试";
@@ -422,6 +514,7 @@ async function readUpstreamSse(
 async function callOpenAICompatible(
   target: ChatParticipant,
   messages: ChatMessage[],
+  searchContext: string,
   signal: AbortSignal,
   onDelta: (text: string) => Promise<void>
 ) {
@@ -433,8 +526,7 @@ async function callOpenAICompatible(
     messages: [
       {
         role: "system",
-        content:
-          "你是一名严谨、直接的 AI 助手。请使用与用户相同的语言回答，并使用清晰的 Markdown 排版。"
+        content: `${BASE_SYSTEM_PROMPT}\n\n${searchContext}`
       },
       ...messages
     ]
@@ -493,6 +585,7 @@ async function callOpenAICompatible(
 async function callAnthropic(
   target: ChatParticipant,
   messages: ChatMessage[],
+  searchContext: string,
   signal: AbortSignal,
   onDelta: (text: string) => Promise<void>
 ) {
@@ -507,8 +600,7 @@ async function callAnthropic(
       model: target.modelId,
       max_tokens: 4096,
       stream: true,
-      system:
-        "你是一名严谨、直接的 AI 助手。请使用与用户相同的语言回答，并使用清晰的 Markdown 排版。",
+      system: `${BASE_SYSTEM_PROMPT}\n\n${searchContext}`,
       messages
     }),
     signal
@@ -628,6 +720,25 @@ function streamAssistantTargets(
       }))
     });
 
+    const question =
+      history.find((row) => row.role === "user" && row.turn_id === turnId)?.content ||
+      [...history].reverse().find((row) => row.role === "user")?.content ||
+      "";
+    await send("search", { status: "searching", message: "正在联网搜索最新信息" });
+    let searchResults: WebSearchResult[] = [];
+    let searchError: string | null = null;
+    try {
+      searchResults = await searchWeb(question);
+    } catch (error) {
+      searchError = searchFailureMessage(error);
+    }
+    await send("search", {
+      status: searchError ? "failed" : "done",
+      count: searchResults.length,
+      message: searchError || `已获取 ${searchResults.length} 条联网结果`
+    });
+    const searchContext = buildSearchContext(searchResults, searchError);
+
     await Promise.all(
       targets.map(async (target) => {
         const controller = new AbortController();
@@ -649,8 +760,20 @@ function streamAssistantTargets(
           };
           const result =
             target.protocol === "anthropic"
-              ? await callAnthropic(target, messages, controller.signal, onDelta)
-              : await callOpenAICompatible(target, messages, controller.signal, onDelta);
+              ? await callAnthropic(
+                  target,
+                  messages,
+                  searchContext,
+                  controller.signal,
+                  onDelta
+                )
+              : await callOpenAICompatible(
+                  target,
+                  messages,
+                  searchContext,
+                  controller.signal,
+                  onDelta
+                );
           if (!result.content.trim()) throw new Error("AI_EMPTY_RESPONSE");
           content = result.content || content;
           inputTokens =
@@ -727,6 +850,69 @@ app.get("/chat/config", async (c) => {
   }
 });
 
+app.get("/chat/conversations/:id", async (c) => {
+  const user = await requireUser(c);
+  if (!user) return c.json({ message: "未登录或账号已停用" }, 401);
+  const conversationId = c.req.param("id");
+  if (!/^[0-9a-f-]{36}$/i.test(conversationId)) {
+    return c.json({ message: "对话编号无效" }, 400);
+  }
+  const conversationResult = await pool.query(
+    `select id, title, created_at, updated_at, last_message_at
+       from app.conversations
+      where id = $1 and user_id = $2 and status = 'active'`,
+    [conversationId, user.id]
+  );
+  const conversation = conversationResult.rows[0];
+  if (!conversation) return c.json({ message: "对话不存在或已删除" }, 404);
+
+  const messageResult = await pool.query(
+    `select id, turn_id, role, provider_key, model_id, content, status,
+            error_message, tokens_in, tokens_out, cost_estimated, created_at
+       from app.messages
+      where conversation_id = $1 and user_id = $2
+      order by created_at, id`,
+    [conversationId, user.id]
+  );
+  const messages = messageResult.rows;
+  const userMessages = messages.filter((message: any) => message.role === "user");
+  const turns = userMessages.map((question: any) => ({
+    turnId: question.turn_id,
+    question: question.content,
+    createdAt: question.created_at,
+    answers: messages
+      .filter(
+        (message: any) =>
+          message.role === "assistant" && message.turn_id === question.turn_id
+      )
+      .map((answer: any) => ({
+        id: answer.id,
+        providerKey: answer.provider_key,
+        providerName:
+          PROVIDERS[answer.provider_key as ProviderKey]?.name ||
+          answer.provider_key,
+        modelId: answer.model_id,
+        content: answer.content,
+        status: answer.status,
+        error: answer.error_message,
+        inputTokens: Number(answer.tokens_in || 0),
+        outputTokens: Number(answer.tokens_out || 0),
+        cost: Number(answer.cost_estimated || 0),
+        createdAt: answer.created_at
+      }))
+  }));
+  return c.json({
+    conversation: {
+      id: conversation.id,
+      title: conversation.title,
+      createdAt: conversation.created_at,
+      updatedAt: conversation.updated_at,
+      lastMessageAt: conversation.last_message_at
+    },
+    turns
+  });
+});
+
 app.post("/chat/stream", async (c) => {
   const user = await requireUser(c);
   if (!user) return c.json({ message: "未登录或账号已停用" }, 401);
@@ -788,7 +974,7 @@ app.post("/chat/retry", async (c) => {
       c,
       user.id,
       retry.conversationId,
-      crypto.randomUUID(),
+      retry.turnId,
       [retry.target]
     );
   } catch (error) {
