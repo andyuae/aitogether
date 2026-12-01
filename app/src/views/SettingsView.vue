@@ -169,13 +169,38 @@ function makeDays(base: number, rate: number, seed: number) {
   })
 }
 
-const usageModels = [
+interface UsageDay {
+  tokens: number
+  cost: number
+}
+
+interface UsageModel {
+  name: string
+  days: UsageDay[]
+  isTotal?: boolean
+}
+
+const usageModels: UsageModel[] = [
   { name: 'ChatGPT · gpt-6.1-terra', days: makeDays(180, 0.000022, 1) },
   { name: 'Gemini · gemini-3.8-flash', days: makeDays(170, 0.000011, 2) },
   { name: 'DeepSeek · deepseek-flash', days: makeDays(160, 0.000003, 3) },
   { name: 'Kimi · kimi-k3', days: makeDays(90, 0.000019, 4) },
   { name: 'Anthropic · claude-opus-5-5', days: makeDays(200, 0.000003, 5) }
 ]
+
+const totalDailyUsage = computed(() =>
+  Array.from({ length: daysInMonth }, (_, index) => ({
+    tokens: usageModels.reduce((sum, model) => sum + model.days[index].tokens, 0),
+    cost: Number(
+      usageModels.reduce((sum, model) => sum + model.days[index].cost, 0).toFixed(3)
+    )
+  }))
+)
+
+const usageTableRows = computed<UsageModel[]>(() => [
+  ...usageModels,
+  { name: '总计（全部 AI）', days: totalDailyUsage.value, isTotal: true }
+])
 
 const monthTotalTokens = computed(() =>
   usageModels.reduce((sum, m) => sum + m.days.reduce((s, d) => s + d.tokens, 0), 0)
@@ -186,6 +211,14 @@ const monthTotalCost = computed(() =>
 
 function rowTotal(days: Array<{ tokens: number }>) {
   return days.reduce((sum, d) => sum + d.tokens, 0)
+}
+
+function rowTotalCost(days: Array<{ cost: number }>) {
+  return days.reduce((sum, d) => sum + d.cost, 0)
+}
+
+function usageRowClassName({ row }: { row: UsageModel }) {
+  return row.isTotal ? 'usage-total-row' : ''
 }
 
 interface AppUser {
@@ -362,7 +395,12 @@ const tabs: Array<{ key: Tab; label: string }> = [
           </div>
 
           <div class="month-table">
-            <el-table :data="usageModels" size="small" border>
+            <el-table
+              :data="usageTableRows"
+              :row-class-name="usageRowClassName"
+              size="small"
+              border
+            >
               <el-table-column prop="name" label="模型" width="220" fixed />
               <el-table-column
                 v-for="d in daysInMonth"
@@ -381,6 +419,7 @@ const tabs: Array<{ key: Tab; label: string }> = [
               <el-table-column label="合计" width="110" fixed="right">
                 <template #default="scope">
                   <strong>{{ rowTotal(scope.row.days).toLocaleString() }}</strong>
+                  <div class="cell-cost">¥{{ rowTotalCost(scope.row.days).toFixed(3) }}</div>
                 </template>
               </el-table-column>
             </el-table>
@@ -666,6 +705,18 @@ const tabs: Array<{ key: Tab; label: string }> = [
 
 .month-table {
   overflow-x: auto;
+}
+
+.month-table :deep(.usage-total-row td.el-table__cell) {
+  background: #f3f7ff;
+  color: #203b63;
+  font-weight: 700;
+  box-shadow: inset 0 1px 0 #c8d8f4;
+}
+
+.month-table :deep(.usage-total-row .cell-cost) {
+  color: #315a92;
+  font-weight: 600;
 }
 
 .cell-cost {
