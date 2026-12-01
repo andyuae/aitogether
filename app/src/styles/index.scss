@@ -1,0 +1,41 @@
+:root {
+  --bg: #f2f5fa;
+  --surface: #ffffff;
+  --border: #e3e9f2;
+  --text: #1f2633;
+  --text-2: #5d6b7e;
+  --text-3: #93a0b4;
+  --primary: #2f6bff;
+  --primary-dark: #1a4dbf;
+  --danger: #d64545;
+  --success: #16a34a;
+  --radius: 10px;
+  --radius-l: 14px;
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Microsoft YaHei", "Hiragino Sans GB", sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font);
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--text);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+a {
+  color: var(--primary);
+  text-decoration: none;
+}

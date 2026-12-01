@@ -1,0 +1,480 @@
+<script setup lang="ts">
+import { reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { ElMessage, ElMessageBox } from 'element-plus'
+
+const router = useRouter()
+
+type Tab = 'keys' | 'secretary' | 'usage' | 'users'
+const activeTab = ref<Tab>('keys')
+
+interface Provider {
+  key: string
+  name: string
+  dot: string
+  baseUrl: string
+  models: string[]
+  configured: boolean
+  enabled: boolean
+}
+
+const providers = reactive<Provider[]>([
+  { key: 'openai', name: 'ChatGPT', dot: '#3d8bfd', baseUrl: 'https://api.openai.com/v1', models: ['gpt-6.1-terra'], configured: true, enabled: true },
+  { key: 'gemini', name: 'Gemini', dot: '#34a853', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', models: ['gemini-3.8-flash'], configured: true, enabled: true },
+  { key: 'deepseek', name: 'DeepSeek', dot: '#2f6bff', baseUrl: 'https://api.deepseek.com/v1', models: ['deepseek-flash'], configured: true, enabled: true },
+  { key: 'kimi', name: 'Kimi', dot: '#16a34a', baseUrl: 'https://api.moonshot.cn/v1', models: ['kimi-k3'], configured: true, enabled: true },
+  { key: 'anthropic', name: 'Anthropic', dot: '#d97757', baseUrl: 'https://api.anthropic.com/v1', models: ['claude-opus-5-5'], configured: true, enabled: true }
+])
+
+const keyInput = reactive<Record<string, string>>({})
+
+function saveKey(p: Provider) {
+  p.configured = true
+  keyInput[p.key] = ''
+  ElMessage.success(`${p.name} 密钥已加密保存（演示）`)
+}
+
+function testKey(p: Provider) {
+  ElMessage.success(`${p.name} 连接成功 · 320ms（演示）`)
+}
+
+function testAll() {
+  ElMessage.success('五家平台全部连接成功（演示）')
+}
+
+function fetchModels(p: Provider) {
+  ElMessage.success(`${p.name} 已拉取模型列表（演示）`)
+}
+
+const summaryModel = ref('DeepSeek · deepseek-flash')
+const summaryOptions = [
+  { label: 'DeepSeek · deepseek-flash', hint: '推荐 · 长文本能力强、单次成本低' },
+  { label: 'Gemini · gemini-3.8-flash', hint: '长上下文，适合超长会议记录' },
+  { label: 'ChatGPT · gpt-6.1-terra', hint: '结构化表达稳定' },
+  { label: 'Kimi · kimi-k3', hint: '中文归纳自然' }
+]
+
+const month = ref('2026-12')
+
+const usageRows = [
+  { model: 'ChatGPT · gpt-6.1-terra', tokens: 3615, cost: 0.08 },
+  { model: 'Gemini · gemini-3.8-flash', tokens: 3600, cost: 0.04 },
+  { model: 'DeepSeek · deepseek-flash', tokens: 3372, cost: 0.009 },
+  { model: 'Kimi · kimi-k3', tokens: 261, cost: 0.005 },
+  { model: 'Anthropic · claude-opus-5-5', tokens: 5192, cost: 0.016 }
+]
+
+interface AppUser {
+  username: string
+  role: 'super_admin' | 'user'
+  status: 'active' | 'disabled'
+  createdAt: string
+  lastLogin: string
+}
+
+const users = reactive<AppUser[]>([
+  { username: 'zs', role: 'super_admin', status: 'active', createdAt: '2026-12-01', lastLogin: '—' }
+])
+
+const addVisible = ref(false)
+const addForm = reactive({ username: '', password: '' })
+
+function submitAddUser() {
+  if (!addForm.username.trim()) {
+    ElMessage.warning('请输入用户名')
+    return
+  }
+  if (addForm.password.length < 8) {
+    ElMessage.warning('密码最短 8 位')
+    return
+  }
+  users.push({
+    username: addForm.username.trim(),
+    role: 'user',
+    status: 'active',
+    createdAt: '2026-12-01',
+    lastLogin: '—'
+  })
+  addForm.username = ''
+  addForm.password = ''
+  addVisible.value = false
+  ElMessage.success('已新增用户（演示）')
+}
+
+function toggleUser(u: AppUser) {
+  u.status = u.status === 'active' ? 'disabled' : 'active'
+  ElMessage.success(`账号已${u.status === 'active' ? '启用' : '停用'}（演示）`)
+}
+
+function removeUser(u: AppUser) {
+  ElMessageBox.confirm(`删除后账号「${u.username}」及其对话、附件将永久删除，不可恢复。`, '删除用户', {
+    confirmButtonText: '永久删除',
+    cancelButtonText: '取消',
+    type: 'warning'
+  })
+    .then(() => {
+      const i = users.indexOf(u)
+      if (i >= 0) users.splice(i, 1)
+      ElMessage.success('已删除用户（演示）')
+    })
+    .catch(() => {})
+}
+
+const tabs: Array<{ key: Tab; label: string }> = [
+  { key: 'keys', label: '🔑 AI 服务密钥配置' },
+  { key: 'secretary', label: '👩🏻‍💼 小秘书设置' },
+  { key: 'usage', label: '📊 用量统计' },
+  { key: 'users', label: '👥 用户管理' }
+]
+</script>
+
+<template>
+  <div class="page">
+    <header class="topbar">
+      <el-button text @click="router.push('/')">← 返回聊天</el-button>
+      <span class="title">设置</span>
+      <span class="muted">仅超级管理员可见</span>
+    </header>
+
+    <div class="layout">
+      <aside class="nav">
+        <button
+          v-for="t in tabs"
+          :key="t.key"
+          :class="{ active: activeTab === t.key }"
+          @click="activeTab = t.key"
+        >
+          {{ t.label }}
+        </button>
+      </aside>
+
+      <main class="content">
+        <section v-if="activeTab === 'keys'">
+          <div class="panel head-panel">
+            <div class="head">
+              <h3>AI 服务密钥配置</h3>
+              <el-button type="primary" @click="testAll">一键测试全部</el-button>
+            </div>
+            <p class="muted">
+              密钥加密保存在服务器数据库，网页只显示「已配置」，不会回显内容；接口地址可改为中转地址。
+            </p>
+          </div>
+
+          <div v-for="p in providers" :key="p.key" class="panel provider">
+            <div class="head">
+              <h3><span class="dot" :style="{ background: p.dot }" />{{ p.name }}</h3>
+              <el-tag v-if="p.configured" type="success">已配置</el-tag>
+              <el-tag v-else type="info">未配置</el-tag>
+              <span class="spacer" />
+              <span class="switch-label">参与回答</span>
+              <el-switch v-model="p.enabled" />
+            </div>
+
+            <div class="row">
+              <el-input v-model="keyInput[p.key]" type="password" placeholder="输入新密钥可更换（保存后不会回显）" />
+              <el-button type="primary" @click="saveKey(p)">保存密钥</el-button>
+              <el-button @click="testKey(p)">测试连接</el-button>
+            </div>
+
+            <div class="row">
+              <el-input v-model="p.baseUrl" placeholder="接口地址" />
+              <el-button @click="ElMessage.success('接口地址已保存（演示）')">保存地址</el-button>
+              <el-button @click="fetchModels(p)">拉取模型列表</el-button>
+            </div>
+
+            <div class="models">
+              <p class="muted">使用模型（示例名称，正式版实时拉取；勾选即保存，聊天页立即生效）</p>
+              <el-checkbox-group :model-value="p.models">
+                <el-checkbox v-for="m in p.models" :key="m" :value="m" :label="m" />
+              </el-checkbox-group>
+            </div>
+          </div>
+        </section>
+
+        <section v-else-if="activeTab === 'secretary'" class="panel">
+          <h3>👩🏻‍💼 小秘书设置</h3>
+          <p class="muted">
+            选择用于生成会议纪要的「总结模型」。只有点击「分析总结」时才调用一次，平时零费用。
+          </p>
+          <el-radio-group v-model="summaryModel">
+            <div v-for="o in summaryOptions" :key="o.label" class="radio-card">
+              <el-radio :value="o.label">
+                <strong>{{ o.label }}</strong>
+                <small>{{ o.hint }}</small>
+              </el-radio>
+            </div>
+          </el-radio-group>
+          <el-button type="primary" class="mt" @click="ElMessage.success('小秘书设置已保存（演示）')">保存设置</el-button>
+        </section>
+
+        <section v-else-if="activeTab === 'usage'" class="panel">
+          <div class="head">
+            <h3>📊 用量统计</h3>
+            <el-select v-model="month" style="width: 120px">
+              <el-option label="2026-12" value="2026-12" />
+              <el-option label="2026-11" value="2026-11" />
+            </el-select>
+            <el-button @click="ElMessage.info('价格设置（演示）')">价格设置</el-button>
+          </div>
+
+          <div class="stats">
+            <div class="stat"><small>本月 tokens</small><strong>16,040</strong></div>
+            <div class="stat"><small>预计花费</small><strong>¥0.20</strong></div>
+            <div class="stat"><small>参与模型</small><strong>5</strong></div>
+          </div>
+
+          <el-table :data="usageRows" size="small">
+            <el-table-column prop="model" label="模型" min-width="220" />
+            <el-table-column prop="tokens" label="tokens" width="120" />
+            <el-table-column label="预估费用" width="120">
+              <template #default="scope">¥{{ scope.row.cost }}</template>
+            </el-table-column>
+          </el-table>
+          <p class="muted small">
+            数据保留最近 90 天；按北京时间自然日/自然月统计；费用为预估值，实际以平台账单为准。
+          </p>
+        </section>
+
+        <section v-else class="panel">
+          <div class="head">
+            <h3>👥 用户管理</h3>
+            <el-button type="primary" @click="addVisible = true">＋ 新增用户</el-button>
+          </div>
+
+          <el-table :data="users" size="small">
+            <el-table-column prop="username" label="用户名" min-width="160">
+              <template #default="scope">
+                <strong>{{ scope.row.username }}</strong>
+              </template>
+            </el-table-column>
+            <el-table-column label="角色 / 状态" min-width="140">
+              <template #default="scope">
+                <el-tag v-if="scope.row.role === 'super_admin'" type="primary">超级管理员</el-tag>
+                <el-tag v-else type="info">普通用户</el-tag>
+                <el-tag :type="scope.row.status === 'active' ? 'success' : 'danger'">
+                  {{ scope.row.status === 'active' ? '启用' : '停用' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="createdAt" label="创建时间" width="120" />
+            <el-table-column prop="lastLogin" label="最近登录" width="120" />
+            <el-table-column label="操作" width="220">
+              <template #default="scope">
+                <template v-if="scope.row.role === 'super_admin'">
+                  <el-button link type="primary" @click="ElMessage.info('修改超级管理员密码（演示）')">修改密码</el-button>
+                </template>
+                <template v-else>
+                  <el-button link type="primary" @click="ElMessage.info('修改用户（演示）')">编辑</el-button>
+                  <el-button link type="primary" @click="toggleUser(scope.row)">
+                    {{ scope.row.status === 'active' ? '停用' : '启用' }}
+                  </el-button>
+                  <el-button link type="danger" @click="removeUser(scope.row)">删除</el-button>
+                </template>
+              </template>
+            </el-table-column>
+          </el-table>
+          <p class="muted small">用户名支持中文、英文、数字、下划线；密码最短 8 位。超级管理员不可删除或停用自身。</p>
+        </section>
+      </main>
+    </div>
+
+    <el-dialog v-model="addVisible" title="新增用户" width="420px">
+      <el-form label-position="top">
+        <el-form-item label="用户名">
+          <el-input v-model="addForm.username" placeholder="中文、英文、数字、下划线" />
+        </el-form-item>
+        <el-form-item label="初始密码">
+          <el-input v-model="addForm.password" type="password" placeholder="最短 8 位" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="addVisible = false">取消</el-button>
+        <el-button type="primary" @click="submitAddUser">创建用户</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<style scoped lang="scss">
+.page {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.topbar {
+  height: 50px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 18px;
+  background: #fff;
+  border-bottom: 1px solid var(--border);
+}
+
+.title {
+  font-weight: 600;
+}
+
+.muted {
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.small {
+  font-size: 11.5px;
+}
+
+.layout {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+.nav {
+  width: 190px;
+  flex: none;
+  border-right: 1px solid var(--border);
+  background: #fff;
+  padding: 10px;
+}
+
+.nav button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: none;
+  padding: 9px 10px;
+  border-radius: 6px;
+  color: var(--text-2);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.nav button.active {
+  background: #eaf1ff;
+  color: var(--primary-dark);
+  font-weight: 600;
+}
+
+.content {
+  flex: 1;
+  overflow-y: auto;
+  padding: 18px 20px 40px;
+}
+
+.panel {
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l);
+  padding: 16px 18px;
+  margin-bottom: 14px;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.head h3 {
+  margin: 0;
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.row {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.models {
+  margin-top: 10px;
+  background: #f8fafd;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+
+.switch-label {
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.radio-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+}
+
+.radio-card small {
+  display: block;
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+
+.mt {
+  margin-top: 12px;
+}
+
+.stats {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.stat {
+  flex: 1;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px 14px;
+}
+
+.stat small {
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+
+.stat strong {
+  display: block;
+  font-size: 19px;
+  margin-top: 2px;
+}
+
+@media (max-width: 900px) {
+  .layout {
+    flex-direction: column;
+  }
+
+  .nav {
+    width: 100%;
+    display: flex;
+    overflow-x: auto;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .nav button {
+    white-space: nowrap;
+    width: auto;
+  }
+}
+</style>
