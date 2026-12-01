@@ -1273,6 +1273,20 @@ app.delete("/chat/conversations/:id", async (c) => {
   return c.json({ ok: true });
 });
 
+app.get("/chat/recent-conversation", async (c) => {
+  const user = await requireUser(c);
+  if (!user) return c.json({ message: "未登录或账号已停用" }, 401);
+  const result = await pool.query(
+    `select id, title, updated_at, last_message_at
+       from app.conversations
+      where user_id = $1 and status = 'active'
+      order by coalesce(last_message_at, updated_at) desc
+      limit 1`,
+    [user.id]
+  );
+  return c.json({ conversation: result.rows[0] || null });
+});
+
 app.get("/chat/trash", async (c) => {
   const user = await requireUser(c);
   if (!user) return c.json({ message: "未登录或账号已停用" }, 401);

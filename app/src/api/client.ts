@@ -87,6 +87,17 @@ export function deleteConversation(conversationId: string) {
   return api.delete<{ ok: boolean }>(`/chat/conversations/${conversationId}`)
 }
 
+export function getRecentConversation() {
+  return api.get<{
+    conversation: {
+      id: string
+      title: string
+      updated_at: string
+      last_message_at: string | null
+    } | null
+  }>('/chat/recent-conversation')
+}
+
 export function getTrash() {
   return api.get<{ conversations: TrashConversation[] }>('/chat/trash')
 }

@@ -11,6 +11,7 @@ import {
   deleteSummary,
   generateSummary,
   getConversation,
+  getRecentConversation,
   getSummaries,
   parseAttachment,
   retryChatMessage,
@@ -205,6 +206,33 @@ function hydrateSession(
   }
 }
 
+async function recoverRecentSession() {
+  try {
+    const recent = await getRecentConversation()
+    if (!recent.conversation) return false
+    const data = await getConversation(recent.conversation.id)
+    const key = `session-${++sessionSequence}`
+    const recovered = hydrateSession(
+      {
+        key,
+        title: recent.conversation.title,
+        conversationId: recent.conversation.id,
+        draft: '',
+        scrollTop: 0
+      },
+      data
+    )
+    sessions.value = [recovered]
+    activeSessionKey.value = key
+    nextTick(() => {
+      if (chatMain.value) chatMain.value.scrollTop = chatMain.value.scrollHeight
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
 async function restoreSessionTabs() {
   let saved: {
     activeSessionKey?: string
@@ -215,7 +243,14 @@ async function restoreSessionTabs() {
   } catch {
     saved = null
   }
-  if (!saved?.sessions?.length) return
+  if (!saved?.sessions?.length) {
+    await recoverRecentSession()
+    return
+  }
+
+  if (!saved.sessions.some((session) => session.conversationId)) {
+    if (await recoverRecentSession()) return
+  }
 
   const restored: ChatSession[] = []
   for (const stored of saved.sessions.slice(0, 20)) {
@@ -715,6 +750,23 @@ function closeSession(key: string) {
   }
 }
 
+async function requestCloseSession(session: ChatSession) {
+  if (!session.conversationId) {
+    closeSession(session.key)
+    return
+  }
+  try {
+    await deleteConversation(session.conversationId)
+    closeSession(session.key)
+    ElMessage.success('会话已移入回收站，可在回收站中恢复')
+  } catch (error) {
+    ElMessage.error(
+      (error as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+      '移入回收站失败，会话仍保留'
+    )
+  }
+}
+
 function newConversation() {
   const session = createSession()
   sessions.value.push(session)
@@ -738,11 +790,18 @@ async function deleteCurrentConversation() {
       '删除当前会话',
       { confirmButtonText: '移入回收站', cancelButtonText: '取消', type: 'warning' }
     )
+  } catch {
+    return
+  }
+  try {
     await deleteConversation(session.conversationId)
     closeSession(session.key)
     ElMessage.success('会话已移入回收站')
-  } catch {
-    // 用户取消或接口失败时不改变当前会话
+  } catch (error) {
+    ElMessage.error(
+      (error as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+      '移入回收站失败，会话仍保留'
+    )
   }
 }
 
@@ -941,8 +1000,8 @@ function statusText(model: Model) {
           <span class="tab-title">{{ session.title }}</span>
           <span
             class="tab-close"
-            title="关闭会话"
-            @click.stop="closeSession(session.key)"
+            title="删除会话并移入回收站"
+            @click.stop="requestCloseSession(session)"
           >×</span>
         </button>
       </div>
