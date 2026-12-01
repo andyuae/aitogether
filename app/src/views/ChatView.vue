@@ -39,13 +39,22 @@ const providerColors: Record<string, string> = {
   anthropic: '#d97757'
 }
 
-const models = ref<Model[]>([])
+interface ChatTurn {
+  key: string
+  question: string
+  models: Model[]
+}
+
+const participantTemplates = ref<Model[]>([])
+const turns = ref<ChatTurn[]>([])
 const modelsLoading = ref(true)
 const bodyRefs = new Map<string, HTMLElement>()
+const chatMain = ref<HTMLElement | null>(null)
+let turnSequence = 0
 
 function toModel(participant: ChatParticipantConfig): Model {
   return {
-    key: `${participant.providerKey}:${participant.modelId}`,
+    key: `template:${participant.providerKey}:${participant.modelId}`,
     providerKey: participant.providerKey,
     providerName: participant.providerName,
     model: participant.modelId,
@@ -60,24 +69,31 @@ function toModel(participant: ChatParticipantConfig): Model {
   }
 }
 
+function modelForTurn(template: Model, turnKey: string): Model {
+  return {
+    ...template,
+    key: `${turnKey}:${template.providerKey}:${template.model}`,
+    content: '',
+    messageId: null,
+    status: 'waiting',
+    error: '',
+    inputTokens: 0,
+    outputTokens: 0,
+    cost: 0
+  }
+}
+
 function sanitizeMarkdown(text: string) {
   return DOMPurify.sanitize(marked.parse(text) as string, {
     USE_PROFILES: { html: true }
   })
 }
 
-const rendered = computed(() =>
-  models.value.map((model) => ({
-    ...model,
-    html: sanitizeMarkdown(model.content || '')
-  }))
-)
-
 async function loadModels() {
   modelsLoading.value = true
   try {
     const data = await api.get<{ participants: ChatParticipantConfig[] }>('/chat/config')
-    models.value = data.participants.map(toModel)
+    participantTemplates.value = data.participants.map(toModel)
   } catch (error) {
     const message =
       (error as { response?: { data?: { message?: string } } })?.response?.data?.message ||
@@ -91,11 +107,14 @@ async function loadModels() {
 onMounted(loadModels)
 
 const input = ref('')
-const userMessages = ref<string[]>([])
 const conversationId = ref<string | null>(null)
 const streamController = ref<AbortController | null>(null)
 const chatBusy = computed(() =>
-  models.value.some((model) => model.status === 'waiting' || model.status === 'streaming')
+  turns.value.some((turn) =>
+    turn.models.some(
+      (model) => model.status === 'waiting' || model.status === 'streaming'
+    )
+  )
 )
 
 const secPanel = ref(false)
@@ -109,7 +128,15 @@ const expandVisible = ref(false)
 const expandModel = ref<Model | null>(null)
 
 function findModelByMessage(messageId: string) {
-  return models.value.find((model) => model.messageId === messageId)
+  for (const turn of turns.value) {
+    const model = turn.models.find((item) => item.messageId === messageId)
+    if (model) return model
+  }
+  return undefined
+}
+
+function findTurnForModel(model: Model) {
+  return turns.value.find((turn) => turn.models.includes(model))
 }
 
 function setBodyRef(key: string, element: unknown) {
@@ -126,12 +153,21 @@ function scrollIfNearBottom(model: Model) {
   })
 }
 
-function createStreamHandlers(): ChatStreamHandlers {
+function scrollPageToLatest(force = false) {
+  nextTick(() => {
+    const element = chatMain.value
+    if (!element) return
+    const distance = element.scrollHeight - element.scrollTop - element.clientHeight
+    if (force || distance < 180) element.scrollTop = element.scrollHeight
+  })
+}
+
+function createStreamHandlers(turn: ChatTurn): ChatStreamHandlers {
   return {
     onStart(event) {
       conversationId.value = event.conversationId
       for (const assistant of event.assistants) {
-        const model = models.value.find(
+        const model = turn.models.find(
           (item) =>
             item.providerKey === assistant.providerKey &&
             item.model === assistant.modelId
@@ -166,6 +202,7 @@ function createStreamHandlers(): ChatStreamHandlers {
     },
     onTurnDone() {
       streamController.value = null
+      scrollPageToLatest()
     }
   }
 }
@@ -180,32 +217,30 @@ async function send() {
     ElMessage.warning('当前回答尚未结束，请先等待或点击「停止生成」')
     return
   }
-  if (!models.value.length) {
+  if (!participantTemplates.value.length) {
     ElMessage.warning('管理员尚未启用可用的 AI 模型')
     return
   }
-  userMessages.value.push(text)
   input.value = ''
-  for (const model of models.value) {
-    model.content = ''
-    model.messageId = null
-    model.status = 'waiting'
-    model.error = ''
-    model.inputTokens = 0
-    model.outputTokens = 0
-    model.cost = 0
+  const turnKey = `turn-${++turnSequence}`
+  const turn: ChatTurn = {
+    key: turnKey,
+    question: text,
+    models: participantTemplates.value.map((template) => modelForTurn(template, turnKey))
   }
+  turns.value.push(turn)
+  scrollPageToLatest(true)
   const controller = new AbortController()
   streamController.value = controller
   try {
     await streamChatTurn(
       { content: text, conversationId: conversationId.value },
-      createStreamHandlers(),
+      createStreamHandlers(turn),
       controller.signal
     )
   } catch (error) {
     if (controller.signal.aborted) {
-      for (const model of models.value) {
+      for (const model of turn.models) {
         if (model.status === 'waiting' || model.status === 'streaming') {
           model.status = 'stopped'
           model.error = '回答已停止'
@@ -213,7 +248,7 @@ async function send() {
       }
     } else {
       const message = error instanceof Error ? error.message : '发送失败，请稍后重试'
-      for (const model of models.value) {
+      for (const model of turn.models) {
         if (model.status === 'waiting' || model.status === 'streaming') {
           model.status = 'failed'
           model.error = message
@@ -228,6 +263,8 @@ async function send() {
 
 async function retryModel(model: Model) {
   if (!model.messageId || chatBusy.value) return
+  const turn = findTurnForModel(model)
+  if (!turn) return
   model.content = ''
   model.error = ''
   model.status = 'streaming'
@@ -237,7 +274,7 @@ async function retryModel(model: Model) {
   const controller = new AbortController()
   streamController.value = controller
   try {
-    await retryChatMessage(model.messageId, createStreamHandlers(), controller.signal)
+    await retryChatMessage(model.messageId, createStreamHandlers(turn), controller.signal)
   } catch (error) {
     if (!controller.signal.aborted) {
       model.status = 'failed'
@@ -251,10 +288,12 @@ async function retryModel(model: Model) {
 function stopGeneration() {
   streamController.value?.abort()
   streamController.value = null
-  for (const model of models.value) {
-    if (model.status === 'waiting' || model.status === 'streaming') {
-      model.status = 'stopped'
-      model.error = '回答已停止'
+  for (const turn of turns.value) {
+    for (const model of turn.models) {
+      if (model.status === 'waiting' || model.status === 'streaming') {
+        model.status = 'stopped'
+        model.error = '回答已停止'
+      }
     }
   }
 }
@@ -262,17 +301,9 @@ function stopGeneration() {
 function newConversation() {
   stopGeneration()
   conversationId.value = null
-  userMessages.value = []
+  turns.value = []
   input.value = ''
-  for (const model of models.value) {
-    model.content = ''
-    model.messageId = null
-    model.status = 'idle'
-    model.error = ''
-    model.inputTokens = 0
-    model.outputTokens = 0
-    model.cost = 0
-  }
+  bodyRefs.clear()
 }
 
 function startSummary() {
@@ -372,67 +403,84 @@ function statusText(model: Model) {
       <div class="avatar">我</div>
     </header>
 
-    <main class="chat-main">
-      <div v-for="(msg, i) in userMessages" :key="i" class="user-row">
-        <div class="user-bubble">{{ msg }}</div>
-      </div>
-
-      <div class="cards-scroll">
+    <main ref="chatMain" class="chat-main">
+      <div class="conversation">
+        <div v-if="modelsLoading" class="chat-empty">正在加载可用的 AI…</div>
         <el-empty
-          v-if="!modelsLoading && !models.length"
+          v-else-if="!participantTemplates.length"
           description="管理员尚未启用可用模型，请前往「设置」完成密钥和模型配置"
         />
-        <section v-else class="cards">
-          <article
-            v-for="m in rendered"
-            :key="m.key"
-            class="ai-card"
-            :data-model-key="m.key"
-          >
-            <header class="ai-head">
-              <span class="dot" :style="{ background: m.dot }" />
-              <span class="name">{{ m.providerName }}</span>
-              <span class="model-tag">{{ m.model }}</span>
-              <button class="expand-btn" title="放大查看" @click="openExpand(m)">⛶</button>
-            </header>
-            <div
-              :ref="(element) => setBodyRef(m.key, element)"
-              class="ai-body md"
-            >
-              <div v-if="m.content" v-html="m.html" />
-              <div v-else-if="m.status === 'failed'" class="model-error">
-                <strong>回答失败</strong>
-                <p>{{ m.error }}</p>
-                <el-button size="small" @click="retryModel(m)">重试</el-button>
-              </div>
-              <div v-else-if="m.status === 'stopped'" class="model-error stopped">
-                <strong>回答已停止</strong>
-                <p>可点击重试重新生成。</p>
-                <el-button size="small" @click="retryModel(m)">重试</el-button>
-              </div>
-              <div v-else class="model-placeholder">
-                {{ m.status === 'waiting' ? '已收到问题，等待模型开始回答…' : m.status === 'streaming' ? '正在生成回答…' : '发送消息后，这里会实时显示回答。' }}
-              </div>
-            </div>
-            <footer class="ai-foot">
-              <span :class="['status-label', m.status]">
-                <span class="status-dot" />{{ statusText(m) }}
-              </span>
-              <span class="spacer" />
-              <span v-if="m.status === 'completed'">
-                {{ (m.inputTokens + m.outputTokens).toLocaleString() }} tokens
-                <template v-if="m.cost > 0"> · ¥{{ m.cost.toFixed(4) }}</template>
-              </span>
-              <el-button
-                v-if="m.content"
-                link
-                size="small"
-                @click="copyText(m.content, '已复制该回答')"
+        <div v-else-if="!turns.length" class="chat-empty">
+          <div class="welcome-avatar">AI</div>
+          <h2>同时和 {{ participantTemplates.length }} 个 AI 对话</h2>
+          <p>发送问题后，每个 AI 会在左侧独立回答，所有回答互不影响。</p>
+          <div class="welcome-models">
+            <span v-for="model in participantTemplates" :key="model.key">
+              <i :style="{ background: model.dot }" />{{ model.providerName }}
+            </span>
+          </div>
+        </div>
+
+        <section v-for="turn in turns" :key="turn.key" class="turn-block">
+          <div class="user-row">
+            <div class="user-bubble">{{ turn.question }}</div>
+            <div class="user-avatar">我</div>
+          </div>
+
+          <div class="ai-row-scroll">
+            <div class="ai-row">
+              <article
+                v-for="m in turn.models"
+                :key="m.key"
+                class="ai-card"
+                :data-model-key="m.key"
               >
-                复制
-              </el-button>
-            </footer>
-          </article>
+                <header class="ai-head">
+                  <span class="dot" :style="{ background: m.dot }" />
+                  <span class="name">{{ m.providerName }}</span>
+                  <span class="model-tag">{{ m.model }}</span>
+                  <button class="expand-btn" title="放大查看" @click="openExpand(m)">⛶</button>
+                </header>
+                <div
+                  :ref="(element) => setBodyRef(m.key, element)"
+                  class="ai-body md"
+                >
+                  <div v-if="m.content" v-html="sanitizeMarkdown(m.content)" />
+                  <div v-else-if="m.status === 'failed'" class="model-error">
+                    <strong>回答失败</strong>
+                    <p>{{ m.error }}</p>
+                    <el-button size="small" @click="retryModel(m)">重试</el-button>
+                  </div>
+                  <div v-else-if="m.status === 'stopped'" class="model-error stopped">
+                    <strong>回答已停止</strong>
+                    <p>可点击重试重新生成。</p>
+                    <el-button size="small" @click="retryModel(m)">重试</el-button>
+                  </div>
+                  <div v-else class="model-placeholder">
+                    {{ m.status === 'waiting' ? '已收到问题，等待模型开始回答…' : m.status === 'streaming' ? '正在生成回答…' : '发送消息后，这里会实时显示回答。' }}
+                  </div>
+                </div>
+                <footer class="ai-foot">
+                  <span :class="['status-label', m.status]">
+                    <span class="status-dot" />{{ statusText(m) }}
+                  </span>
+                  <span class="spacer" />
+                  <span v-if="m.status === 'completed'">
+                    {{ (m.inputTokens + m.outputTokens).toLocaleString() }} tokens
+                    <template v-if="m.cost > 0"> · ¥{{ m.cost.toFixed(4) }}</template>
+                  </span>
+                  <el-button
+                    v-if="m.content"
+                    link
+                    size="small"
+                    @click="copyText(m.content, '已复制该回答')"
+                  >
+                    复制
+                  </el-button>
+                </footer>
+              </article>
+            </div>
+          </div>
         </section>
       </div>
     </main>
@@ -581,44 +629,139 @@ function statusText(model: Model) {
 .chat-main {
   flex: 1;
   overflow-y: auto;
-  padding: 18px 18px 8px;
+  padding: 22px 0 10px;
+  overscroll-behavior: contain;
+}
+
+.conversation {
+  width: 94%;
+  margin: 0 auto;
+}
+
+.chat-empty {
+  min-height: 52vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  color: var(--text-2);
+}
+
+.chat-empty h2 {
+  margin: 14px 0 6px;
+  font-size: 20px;
+  color: var(--text-1);
+}
+
+.chat-empty p {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.welcome-avatar {
+  width: 48px;
+  height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 14px;
+  background: var(--primary);
+  color: #fff;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.welcome-models {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: center;
+  margin-top: 18px;
+}
+
+.welcome-models span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: #fff;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.welcome-models i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.turn-block {
+  margin-bottom: 28px;
 }
 
 .user-row {
   display: flex;
   justify-content: flex-end;
-  margin-bottom: 14px;
+  align-items: flex-start;
+  gap: 9px;
+  margin-bottom: 12px;
 }
 
 .user-bubble {
-  max-width: min(720px, 72vw);
-  background: var(--primary);
-  color: #fff;
-  border-radius: 14px 14px 4px 14px;
-  padding: 10px 14px;
+  max-width: min(760px, 78%);
+  background: #e7f7e9;
+  color: #243b2b;
+  border: 1px solid #d2ecd6;
+  border-radius: 16px 4px 16px 16px;
+  padding: 11px 15px;
   font-size: 13px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  box-shadow: 0 2px 8px rgba(45, 91, 58, 0.05);
 }
 
-.cards-scroll {
+.user-avatar {
+  width: 30px;
+  height: 30px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  background: #55b685;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ai-row-scroll {
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   padding-bottom: 10px;
 }
 
-.cards {
-  display: flex;
+.ai-row {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(230px, 1fr));
   gap: 14px;
+  min-width: 1180px;
 }
 
 .ai-card {
-  flex: 0 0 320px;
-  width: 320px;
+  width: auto;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   background: #fff;
   border: 1px solid var(--border);
   border-radius: var(--radius-l);
   overflow: hidden;
-  height: calc(100vh - 210px);
+  height: min(54vh, 500px);
+  min-height: 340px;
 }
 
 .ai-head {
@@ -665,6 +808,8 @@ function statusText(model: Model) {
 .ai-body {
   flex: 1;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   padding: 12px 14px;
   font-size: 12.8px;
   line-height: 1.7;
@@ -750,7 +895,7 @@ function statusText(model: Model) {
 }
 
 .composer {
-  padding: 8px 18px 16px;
+  padding: 8px 0 16px;
   background: var(--bg);
 }
 
@@ -782,6 +927,8 @@ function statusText(model: Model) {
 }
 
 .composer-box {
+  width: 94%;
+  margin: 0 auto;
   display: flex;
   align-items: flex-end;
   gap: 10px;
@@ -792,7 +939,8 @@ function statusText(model: Model) {
 }
 
 .hint {
-  margin: 6px 0 0;
+  width: 94%;
+  margin: 6px auto 0;
   text-align: center;
   color: var(--text-3);
   font-size: 11.5px;
@@ -1021,14 +1169,19 @@ function statusText(model: Model) {
 }
 
 @media (max-width: 900px) {
-  .cards {
-    flex-direction: column;
+  .ai-row {
+    grid-template-columns: 1fr;
+    min-width: 0;
+  }
+
+  .user-bubble {
+    max-width: 84%;
   }
 
   .ai-card {
     width: 100%;
-    flex-basis: auto;
-    height: auto;
+    height: 420px;
+    min-height: 320px;
     max-height: 420px;
   }
 }
