@@ -29,7 +29,7 @@ jobs:
         run: npm run build
         working-directory: app
         env:
-          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://br-lingering-dust-bi4g3ap5-auth.compute.c-5.ap-southeast-1.aws.neon.tech' }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: app/dist
