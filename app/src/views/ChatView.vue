@@ -927,7 +927,7 @@ function statusText(model: Model) {
         <el-input
           v-model="input"
           type="textarea"
-          :autosize="{ minRows: 3, maxRows: 8 }"
+          :autosize="{ minRows: 2, maxRows: 8 }"
           placeholder="输入消息，同时发给所有 AI……（Enter 发送，Shift+Enter 换行）"
           @keydown.enter.exact.prevent="send"
         />
@@ -1581,7 +1581,7 @@ function statusText(model: Model) {
   width: 95%;
   margin: 0;
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   gap: 10px;
   background: #fff;
   border: 1px solid var(--border);
@@ -1590,7 +1590,7 @@ function statusText(model: Model) {
 }
 
 .composer-box :deep(.el-textarea__inner) {
-  min-height: 72px !important;
+  min-height: 52px !important;
   padding-top: 10px;
   padding-bottom: 10px;
   line-height: 1.6;
