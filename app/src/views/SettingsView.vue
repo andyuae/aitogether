@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import dayjs from 'dayjs'
 import { api } from '@/api/client'
+import BrandLogo from '@/components/BrandLogo.vue'
 
 const router = useRouter()
 
@@ -653,6 +654,7 @@ const tabs: Array<{ key: Tab; label: string }> = [
   <div class="page">
     <header class="topbar">
       <el-button text @click="router.push('/')">← 返回聊天</el-button>
+      <BrandLogo :size="25" class="topbar-logo" />
       <span class="title">设置</span>
       <span class="muted">仅超级管理员可见</span>
     </header>
@@ -1032,6 +1034,10 @@ const tabs: Array<{ key: Tab; label: string }> = [
 
 .title {
   font-weight: 600;
+}
+
+.topbar-logo {
+  filter: drop-shadow(0 3px 6px rgba(47, 107, 255, 0.16));
 }
 
 .muted {

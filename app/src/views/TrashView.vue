@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import BrandLogo from '@/components/BrandLogo.vue'
 import {
   getTrash,
   purgeConversation,
@@ -72,6 +73,7 @@ onMounted(loadTrash)
   <div class="page">
     <header class="topbar">
       <el-button text @click="router.push('/')">← 返回聊天</el-button>
+      <BrandLogo :size="25" class="topbar-logo" />
       <span class="title">回收站</span>
       <span class="spacer" />
       <span class="muted">删除的对话在此保留 30 天，到期自动彻底删除</span>
@@ -116,6 +118,10 @@ onMounted(loadTrash)
 
 .title {
   font-weight: 600;
+}
+
+.topbar-logo {
+  filter: drop-shadow(0 3px 6px rgba(47, 107, 255, 0.16));
 }
 
 .spacer {

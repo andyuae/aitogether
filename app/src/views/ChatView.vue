@@ -5,6 +5,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import { useAuthStore } from '@/stores/auth'
+import BrandLogo from '@/components/BrandLogo.vue'
 import {
   api,
   deleteConversation,
@@ -1176,6 +1177,7 @@ function statusText(model: Model) {
 <template>
   <div class="chat-page">
     <header class="topbar">
+      <BrandLogo :size="25" class="topbar-logo" />
       <div class="session-tabs">
         <button
           v-for="session in sessions"
@@ -1219,7 +1221,7 @@ function statusText(model: Model) {
           description="管理员尚未启用可用模型，请前往「设置」完成密钥和模型配置"
         />
         <div v-else-if="!turns.length" class="chat-empty">
-          <div class="welcome-avatar">AI</div>
+          <BrandLogo :size="54" class="welcome-logo" />
           <h2>同时和 {{ participantTemplates.length }} 个 AI 对话</h2>
           <p>发送问题后，每个 AI 会在左侧独立回答，所有回答互不影响。</p>
           <div class="welcome-models">
@@ -1479,6 +1481,11 @@ function statusText(model: Model) {
   margin-bottom: 4px;
 }
 
+.topbar-logo {
+  margin-bottom: 4px;
+  filter: drop-shadow(0 2px 4px rgba(29, 82, 180, 0.14));
+}
+
 .session-tabs {
   display: flex;
   align-items: flex-end;
@@ -1633,17 +1640,8 @@ function statusText(model: Model) {
   font-size: 13px;
 }
 
-.welcome-avatar {
-  width: 48px;
-  height: 48px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 14px;
-  background: var(--primary);
-  color: #fff;
-  font-size: 16px;
-  font-weight: 700;
+.welcome-logo {
+  filter: drop-shadow(0 10px 18px rgba(47, 107, 255, 0.2));
 }
 
 .welcome-models {

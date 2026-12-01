@@ -3,6 +3,7 @@ import { reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
+import BrandLogo from '@/components/BrandLogo.vue'
 
 const auth = useAuthStore()
 const route = useRoute()
@@ -34,9 +35,9 @@ async function submit() {
 <template>
   <main class="login-page">
     <section class="login-card">
-      <div class="login-logo">AI</div>
-      <h1>AI 并行对话平台</h1>
-      <p class="sub">内部工作台 · 一次提问，五个 AI 并排回答</p>
+      <BrandLogo :size="52" class="login-logo" />
+      <h1>AI Together</h1>
+      <p class="sub">AI 并行对话平台 · 一次提问，五个 AI 并排回答</p>
 
       <el-form @submit.prevent="submit">
         <el-form-item>
@@ -91,17 +92,9 @@ async function submit() {
 }
 
 .login-logo {
-  width: 44px;
-  height: 44px;
   border-radius: 12px;
-  background: var(--primary);
-  color: #fff;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: 700;
-  font-size: 18px;
   margin-bottom: 16px;
+  filter: drop-shadow(0 8px 14px rgba(47, 107, 255, 0.22));
 }
 
 h1 {

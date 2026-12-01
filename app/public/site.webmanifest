@@ -1,0 +1,17 @@
+{
+  "name": "AI Together · AI 并行对话平台",
+  "short_name": "AI Together",
+  "description": "一次提问，与多个 AI 并行对话",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f2f5fa",
+  "theme_color": "#2f6bff",
+  "icons": [
+    {
+      "src": "./logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
