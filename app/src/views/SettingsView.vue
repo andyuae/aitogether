@@ -265,10 +265,10 @@ const tabs: Array<{ key: Tab; label: string }> = [
                 </template>
                 <template v-else>
                   <el-button link type="primary" @click="ElMessage.info('修改用户（演示）')">编辑</el-button>
-                  <el-button link type="primary" @click="toggleUser(scope.row)">
+                  <el-button link type="primary" @click="toggleUser(scope.row as AppUser)">
                     {{ scope.row.status === 'active' ? '停用' : '启用' }}
                   </el-button>
-                  <el-button link type="danger" @click="removeUser(scope.row)">删除</el-button>
+                  <el-button link type="danger" @click="removeUser(scope.row as AppUser)">删除</el-button>
                 </template>
               </template>
             </el-table-column>

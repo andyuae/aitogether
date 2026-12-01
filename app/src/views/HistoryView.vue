@@ -88,9 +88,9 @@ function removeConv(c: Conv) {
         <el-table-column prop="models" label="模型数" width="90" />
         <el-table-column label="操作" width="220">
           <template #default="scope">
-            <el-button link type="primary" @click="openRename(scope.row)">重命名</el-button>
-            <el-button link type="primary" @click="exportConv(scope.row)">导出</el-button>
-            <el-button link type="danger" @click="removeConv(scope.row)">删除</el-button>
+            <el-button link type="primary" @click="openRename(scope.row as Conv)">重命名</el-button>
+            <el-button link type="primary" @click="exportConv(scope.row as Conv)">导出</el-button>
+            <el-button link type="danger" @click="removeConv(scope.row as Conv)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>

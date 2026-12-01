@@ -57,8 +57,8 @@ function purge(item: Item) {
         </el-table-column>
         <el-table-column label="操作" width="180">
           <template #default="scope">
-            <el-button link type="primary" @click="restore(scope.row)">恢复</el-button>
-            <el-button link type="danger" @click="purge(scope.row)">彻底删除</el-button>
+            <el-button link type="primary" @click="restore(scope.row as Item)">恢复</el-button>
+            <el-button link type="danger" @click="purge(scope.row as Item)">彻底删除</el-button>
           </template>
         </el-table-column>
       </el-table>
