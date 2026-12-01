@@ -403,32 +403,6 @@ async function spreadsheetText(file: File) {
   return lines.join('\n').slice(0, 60_000)
 }
 
-function readFileAsDataUrl(file: File, timeoutMs = 15_000) {
-  return new Promise<string>((resolve, reject) => {
-    const reader = new FileReader()
-    const timeout = window.setTimeout(
-      () => {
-        reader.abort()
-        reject(new Error('图片读取超时，请重新选择图片'))
-      },
-      timeoutMs
-    )
-    reader.onload = () => {
-      window.clearTimeout(timeout)
-      resolve(String(reader.result || ''))
-    }
-    reader.onerror = () => {
-      window.clearTimeout(timeout)
-      reject(new Error('图片读取失败，请确认文件没有损坏'))
-    }
-    reader.onabort = () => {
-      window.clearTimeout(timeout)
-      reject(new Error('图片读取已取消'))
-    }
-    reader.readAsDataURL(file)
-  })
-}
-
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string) {
   return new Promise<T>((resolve, reject) => {
     const timeout = window.setTimeout(() => reject(new Error(message)), timeoutMs)
@@ -488,28 +462,73 @@ async function prepareImageDataUrl(file: File) {
   throw new Error('图片内容过大，压缩后仍无法发送，请缩小截图范围后重试')
 }
 
+function bytesToBase64(bytes: Uint8Array) {
+  const chunkSize = 32_768
+  let binary = ''
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize))
+  }
+  return btoa(binary)
+}
+
+async function imageFileToDataUrl(item: PendingAttachment) {
+  const canUseDirectData =
+    item.sizeBytes <= 1_200_000 &&
+    /^image\/(?:png|jpe?g|webp|gif)$/i.test(item.mimeType)
+  if (canUseDirectData) {
+    const buffer = await withTimeout(
+      item.file.arrayBuffer(),
+      10_000,
+      '图片读取超时，请重新选择图片'
+    )
+    return `data:${item.mimeType};base64,${bytesToBase64(new Uint8Array(buffer))}`
+  }
+  return withTimeout(
+    prepareImageDataUrl(item.file),
+    20_000,
+    '图片压缩超时，请换一张图片或缩小截图范围'
+  )
+}
+
+async function preparePendingImagesForSend() {
+  const images = pendingAttachments.value.filter(
+    (attachment) => attachment.mimeType.startsWith('image/') && !attachment.dataUrl
+  )
+  for (const item of images) {
+    item.status = 'parsing'
+    item.error = ''
+    item.elapsedSeconds = 0
+    const timer = window.setInterval(() => {
+      if (item.status === 'parsing') item.elapsedSeconds += 1
+    }, 1000)
+    try {
+      item.dataUrl = await imageFileToDataUrl(item)
+      if (!item.dataUrl) throw new Error('图片读取失败')
+      item.status = 'ready'
+    } catch (error) {
+      item.status = 'failed'
+      item.error = error instanceof Error ? error.message : '图片读取失败'
+      throw error
+    } finally {
+      window.clearInterval(timer)
+    }
+  }
+}
+
 async function parsePendingAttachment(item: PendingAttachment) {
-  item.status = 'parsing'
   item.error = ''
   item.elapsedSeconds = 0
+  if (item.mimeType.startsWith('image/')) {
+    item.text = ''
+    item.status = 'ready'
+    return
+  }
+  item.status = 'parsing'
   const timer = window.setInterval(() => {
     if (item.status === 'parsing') item.elapsedSeconds += 1
   }, 1000)
   try {
-    if (item.mimeType.startsWith('image/')) {
-      const canUseDirectData =
-        item.sizeBytes <= 1_200_000 &&
-        /^image\/(?:png|jpe?g|webp|gif)$/i.test(item.mimeType)
-      item.dataUrl = canUseDirectData
-        ? await readFileAsDataUrl(item.file)
-        : await withTimeout(
-            prepareImageDataUrl(item.file),
-            20_000,
-            '图片压缩超时，请换一张图片或缩小截图范围'
-          )
-      if (!item.dataUrl) throw new Error('图片读取失败')
-      item.text = ''
-    } else if (/\.xlsx$/i.test(item.fileName)) {
+    if (/\.xlsx$/i.test(item.fileName)) {
       const text = await spreadsheetText(item.file)
       if (!text.trim()) throw new Error('表格中没有可读取的内容')
       item.text = text
@@ -717,6 +736,20 @@ async function send() {
   if (!participantTemplates.value.length) {
     ElMessage.warning('管理员尚未启用可用的 AI 模型')
     return
+  }
+  if (
+    pendingAttachments.value.some(
+      (attachment) => attachment.mimeType.startsWith('image/') && !attachment.dataUrl
+    )
+  ) {
+    try {
+      await preparePendingImagesForSend()
+    } catch (error) {
+      ElMessage.error(
+        error instanceof Error ? error.message : '图片读取失败，请重新选择图片'
+      )
+      return
+    }
   }
   const session = activeSession.value
   const attachments = pendingAttachments.value.map(
@@ -1306,7 +1339,7 @@ function statusText(model: Model) {
           <b v-else>▧</b>
           <span class="attachment-name">{{ attachment.fileName }}</span>
           <small v-if="attachment.status === 'parsing'">
-            {{ attachment.mimeType.startsWith('image/') ? '本地读取中' : '转换中' }}
+            {{ attachment.mimeType.startsWith('image/') ? '本地准备中' : '转换中' }}
             {{ attachment.elapsedSeconds }} 秒…
           </small>
           <small v-else-if="attachment.status === 'failed'">{{ attachment.error }}</small>
