@@ -1177,7 +1177,6 @@ function statusText(model: Model) {
 <template>
   <div class="chat-page">
     <header class="topbar">
-      <BrandLogo :size="25" class="topbar-logo" />
       <div class="session-tabs">
         <button
           v-for="session in sessions"
@@ -1479,11 +1478,6 @@ function statusText(model: Model) {
 .topbar > .el-dropdown,
 .topbar > .avatar {
   margin-bottom: 4px;
-}
-
-.topbar-logo {
-  margin-bottom: 4px;
-  filter: drop-shadow(0 2px 4px rgba(29, 82, 180, 0.14));
 }
 
 .session-tabs {
