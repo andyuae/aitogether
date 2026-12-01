@@ -927,14 +927,13 @@ function statusText(model: Model) {
         <el-input
           v-model="input"
           type="textarea"
-          :autosize="{ minRows: 1, maxRows: 4 }"
+          :autosize="{ minRows: 3, maxRows: 8 }"
           placeholder="输入消息，同时发给所有 AI……（Enter 发送，Shift+Enter 换行）"
           @keydown.enter.exact.prevent="send"
         />
         <el-button v-if="chatBusy" danger @click="stopGeneration">停止生成</el-button>
         <el-button v-else type="primary" :disabled="attachmentBusy" @click="send">发送</el-button>
       </div>
-      <p class="hint">问题会同时发送给已启用的 AI；每张卡片逐字显示回答，单个模型失败不会影响其他模型。</p>
     </footer>
 
     <div class="secretary">
@@ -1579,8 +1578,8 @@ function statusText(model: Model) {
 }
 
 .composer-box {
-  width: 94%;
-  margin: 0 auto;
+  width: 95%;
+  margin: 0;
   display: flex;
   align-items: flex-end;
   gap: 10px;
@@ -1590,12 +1589,12 @@ function statusText(model: Model) {
   padding: 8px 10px;
 }
 
-.hint {
-  width: 94%;
-  margin: 6px auto 0;
-  text-align: center;
-  color: var(--text-3);
-  font-size: 11.5px;
+.composer-box :deep(.el-textarea__inner) {
+  min-height: 72px !important;
+  padding-top: 10px;
+  padding-bottom: 10px;
+  line-height: 1.6;
+  resize: none;
 }
 
 .secretary {
