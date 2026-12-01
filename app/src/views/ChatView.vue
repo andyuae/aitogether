@@ -1175,7 +1175,7 @@ function statusText(model: Model) {
 }
 
 .conversation {
-  width: 95%;
+  width: 100%;
   margin: 0;
 }
 
@@ -1250,6 +1250,7 @@ function statusText(model: Model) {
   align-items: flex-start;
   gap: 9px;
   margin-bottom: 12px;
+  padding-right: 8px;
 }
 
 .user-message-col {
@@ -1317,6 +1318,7 @@ function statusText(model: Model) {
 }
 
 .ai-row-scroll {
+  width: 95%;
   overflow-x: auto;
   overscroll-behavior-x: contain;
   padding-bottom: 10px;
