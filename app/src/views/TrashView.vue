@@ -1,41 +1,71 @@
 <script setup lang="ts">
-import { reactive } from 'vue'
+import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import {
+  getTrash,
+  purgeConversation,
+  restoreConversation,
+  type TrashConversation
+} from '@/api/client'
 
 const router = useRouter()
+const items = ref<TrashConversation[]>([])
+const loading = ref(false)
 
-interface Item {
-  id: number
-  title: string
-  time: string
-  leftDays: number
+function formatDate(value: string) {
+  return new Intl.DateTimeFormat('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  }).format(new Date(value))
 }
 
-const items = reactive<Item[]>([
-  { id: 1, title: '旧版需求讨论：只做单模型聊天', time: '2026/11/30 21:18', leftDays: 29 },
-  { id: 2, title: '测试对话：五个模型的自我介绍', time: '2026/11/28 10:05', leftDays: 27 }
-])
-
-function restore(item: Item) {
-  const i = items.indexOf(item)
-  if (i >= 0) items.splice(i, 1)
-  ElMessage.success('已恢复对话（演示）')
+function leftDays(value: string) {
+  return Math.max(0, Math.ceil((new Date(value).getTime() - Date.now()) / 86_400_000))
 }
 
-function purge(item: Item) {
-  ElMessageBox.confirm('彻底删除后不可恢复，包含附件与纪要。', '彻底删除', {
-    confirmButtonText: '彻底删除',
-    cancelButtonText: '取消',
-    type: 'warning'
-  })
-    .then(() => {
-      const i = items.indexOf(item)
-      if (i >= 0) items.splice(i, 1)
-      ElMessage.success('已彻底删除（演示）')
-    })
-    .catch(() => {})
+async function loadTrash() {
+  loading.value = true
+  try {
+    const data = await getTrash()
+    items.value = data.conversations
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '回收站加载失败')
+  } finally {
+    loading.value = false
+  }
 }
+
+async function restore(item: TrashConversation) {
+  try {
+    await restoreConversation(item.id)
+    items.value = items.value.filter((row) => row.id !== item.id)
+    ElMessage.success('会话已恢复，可以返回聊天页继续使用')
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '恢复失败')
+  }
+}
+
+async function purge(item: TrashConversation) {
+  try {
+    await ElMessageBox.confirm(
+      '彻底删除后，对话、AI 回答、附件文字和会议总结都将永久消失。',
+      '彻底删除',
+      { confirmButtonText: '彻底删除', cancelButtonText: '取消', type: 'warning' }
+    )
+    await purgeConversation(item.id)
+    items.value = items.value.filter((row) => row.id !== item.id)
+    ElMessage.success('会话已彻底删除')
+  } catch {
+    // 用户取消或请求失败时保留列表
+  }
+}
+
+onMounted(loadTrash)
 </script>
 
 <template>
@@ -48,17 +78,17 @@ function purge(item: Item) {
     </header>
 
     <main class="content">
-      <el-table :data="items" size="small">
+      <el-table v-loading="loading" :data="items" size="small" empty-text="回收站中还没有会话">
         <el-table-column prop="title" label="标题" min-width="260" />
         <el-table-column label="删除时间 / 剩余" min-width="200">
           <template #default="scope">
-            {{ scope.row.time }} · 还剩 {{ scope.row.leftDays }} 天
+            {{ formatDate(scope.row.deleted_at) }} · 还剩 {{ leftDays(scope.row.purge_after) }} 天
           </template>
         </el-table-column>
         <el-table-column label="操作" width="180">
           <template #default="scope">
-            <el-button link type="primary" @click="restore(scope.row as Item)">恢复</el-button>
-            <el-button link type="danger" @click="purge(scope.row as Item)">彻底删除</el-button>
+            <el-button link type="primary" @click="restore(scope.row as TrashConversation)">恢复</el-button>
+            <el-button link type="danger" @click="purge(scope.row as TrashConversation)">彻底删除</el-button>
           </template>
         </el-table-column>
       </el-table>

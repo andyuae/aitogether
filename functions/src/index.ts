@@ -1254,6 +1254,73 @@ app.get("/chat/conversations/:id", async (c) => {
   });
 });
 
+app.delete("/chat/conversations/:id", async (c) => {
+  const user = await requireUser(c);
+  if (!user) return c.json({ message: "未登录或账号已停用" }, 401);
+  const conversationId = c.req.param("id");
+  if (!/^[0-9a-f-]{36}$/i.test(conversationId)) {
+    return c.json({ message: "对话编号无效" }, 400);
+  }
+  const result = await pool.query(
+    `update app.conversations
+        set status = 'deleted', deleted_at = now(), purge_after = now() + interval '30 days',
+            updated_at = now()
+      where id = $1 and user_id = $2 and status = 'active'
+      returning id`,
+    [conversationId, user.id]
+  );
+  if (!result.rows[0]) return c.json({ message: "对话不存在或已删除" }, 404);
+  return c.json({ ok: true });
+});
+
+app.get("/chat/trash", async (c) => {
+  const user = await requireUser(c);
+  if (!user) return c.json({ message: "未登录或账号已停用" }, 401);
+  const result = await pool.query(
+    `select id, title, deleted_at, purge_after
+       from app.conversations
+      where user_id = $1 and status = 'deleted'
+      order by deleted_at desc`,
+    [user.id]
+  );
+  return c.json({ conversations: result.rows });
+});
+
+app.post("/chat/trash/:id/restore", async (c) => {
+  const user = await requireUser(c);
+  if (!user) return c.json({ message: "未登录或账号已停用" }, 401);
+  const conversationId = c.req.param("id");
+  if (!/^[0-9a-f-]{36}$/i.test(conversationId)) {
+    return c.json({ message: "对话编号无效" }, 400);
+  }
+  const result = await pool.query(
+    `update app.conversations
+        set status = 'active', deleted_at = null, purge_after = null, updated_at = now()
+      where id = $1 and user_id = $2 and status = 'deleted'
+      returning id`,
+    [conversationId, user.id]
+  );
+  if (!result.rows[0]) return c.json({ message: "回收站中没有这份对话" }, 404);
+  return c.json({ ok: true });
+});
+
+app.delete("/chat/trash/:id", async (c) => {
+  const user = await requireUser(c);
+  if (!user) return c.json({ message: "未登录或账号已停用" }, 401);
+  const conversationId = c.req.param("id");
+  if (!/^[0-9a-f-]{36}$/i.test(conversationId)) {
+    return c.json({ message: "对话编号无效" }, 400);
+  }
+  const result = await pool.query(
+    `delete from app.conversations
+      where id = $1 and user_id = $2 and status = 'deleted'
+      returning id`,
+    [conversationId, user.id]
+  );
+  if (!result.rows[0]) return c.json({ message: "回收站中没有这份对话" }, 404);
+  return c.json({ ok: true });
+});
+
 app.get("/chat/conversations/:id/summaries", async (c) => {
   const user = await requireUser(c);
   if (!user) return c.json({ message: "未登录或账号已停用" }, 401);

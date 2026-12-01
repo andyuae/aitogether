@@ -16,11 +16,6 @@ const router = createRouter({
       component: () => import('@/views/ChatView.vue')
     },
     {
-      path: '/history',
-      name: 'history',
-      component: () => import('@/views/HistoryView.vue')
-    },
-    {
       path: '/trash',
       name: 'trash',
       component: () => import('@/views/TrashView.vue')

@@ -7,6 +7,7 @@ import { marked } from 'marked'
 import { useAuthStore } from '@/stores/auth'
 import {
   api,
+  deleteConversation,
   deleteSummary,
   generateSummary,
   getConversation,
@@ -725,6 +726,26 @@ function newConversation() {
   })
 }
 
+async function deleteCurrentConversation() {
+  const session = activeSession.value
+  if (!session.conversationId) {
+    closeSession(session.key)
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      '删除后会话会进入回收站，30 天内可以恢复。',
+      '删除当前会话',
+      { confirmButtonText: '移入回收站', cancelButtonText: '取消', type: 'warning' }
+    )
+    await deleteConversation(session.conversationId)
+    closeSession(session.key)
+    ElMessage.success('会话已移入回收站')
+  } catch {
+    // 用户取消或接口失败时不改变当前会话
+  }
+}
+
 function summaryTime(value: string) {
   return new Intl.DateTimeFormat('zh-CN', {
     month: '2-digit',
@@ -888,18 +909,9 @@ async function copyText(text: string, tip: string) {
 
 function handleMenu(command: string) {
   if (command === 'settings') router.push('/settings')
-  if (command === 'history') router.push('/history')
   if (command === 'trash') router.push('/trash')
   if (command === 'export') ElMessage.info('导出当前对话（开发中，将支持 Word / PDF / 纯文本）')
-  if (command === 'delete') {
-    ElMessageBox.confirm('删除后会进入回收站，30 天内可以恢复。', '删除当前对话', {
-      confirmButtonText: '移入回收站',
-      cancelButtonText: '取消',
-      type: 'warning'
-    })
-      .then(() => ElMessage.success('已移入回收站（演示）'))
-      .catch(() => {})
-  }
+  if (command === 'delete') deleteCurrentConversation()
   if (command === 'password') ElMessage.info('修改密码（登录服务部署后可用）')
   if (command === 'logout') {
     auth.logout().then(() => router.push('/login'))
@@ -943,7 +955,6 @@ function statusText(model: Model) {
         <template #dropdown>
           <el-dropdown-menu>
             <el-dropdown-item command="settings">⚙ 设置</el-dropdown-item>
-            <el-dropdown-item command="history">▤ 历史对话</el-dropdown-item>
             <el-dropdown-item command="trash">🗑 回收站</el-dropdown-item>
             <el-dropdown-item command="export" divided>⇩ 导出当前对话</el-dropdown-item>
             <el-dropdown-item command="delete">✕ 删除当前对话</el-dropdown-item>

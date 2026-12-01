@@ -76,6 +76,29 @@ export function getConversation(conversationId: string) {
   return api.get<StoredConversation>(`/chat/conversations/${conversationId}`)
 }
 
+export interface TrashConversation {
+  id: string
+  title: string
+  deleted_at: string
+  purge_after: string
+}
+
+export function deleteConversation(conversationId: string) {
+  return api.delete<{ ok: boolean }>(`/chat/conversations/${conversationId}`)
+}
+
+export function getTrash() {
+  return api.get<{ conversations: TrashConversation[] }>('/chat/trash')
+}
+
+export function restoreConversation(conversationId: string) {
+  return api.post<{ ok: boolean }>(`/chat/trash/${conversationId}/restore`)
+}
+
+export function purgeConversation(conversationId: string) {
+  return api.delete<{ ok: boolean }>(`/chat/trash/${conversationId}`)
+}
+
 export interface SummaryRecord {
   id: string
   version: number
