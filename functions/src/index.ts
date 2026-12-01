@@ -2198,6 +2198,48 @@ app.post("/admin/usage/pricing", async (c) => {
       );
       updated += result.rowCount || 0;
     }
+    await client.query(
+      `update app.usage_records u
+          set cost_estimated = round(
+            (
+              u.tokens_in * coalesce(m.input_price_per_million, 0) +
+              u.tokens_out * coalesce(m.output_price_per_million, 0)
+            ) / 1000000,
+            6
+          )
+         from app.ai_providers p
+         join app.ai_models m on m.provider_id = p.id
+        where u.provider_key = p.provider_key
+          and u.model_id = m.model_id`
+    );
+    await client.query(
+      `update app.messages msg
+          set cost_estimated = round(
+            (
+              msg.tokens_in * coalesce(m.input_price_per_million, 0) +
+              msg.tokens_out * coalesce(m.output_price_per_million, 0)
+            ) / 1000000,
+            6
+          )
+         from app.ai_providers p
+         join app.ai_models m on m.provider_id = p.id
+        where msg.provider_key = p.provider_key
+          and msg.model_id = m.model_id`
+    );
+    await client.query(
+      `update app.summaries summary
+          set cost_estimated = round(
+            (
+              summary.tokens_in * coalesce(m.input_price_per_million, 0) +
+              summary.tokens_out * coalesce(m.output_price_per_million, 0)
+            ) / 1000000,
+            6
+          )
+         from app.ai_providers p
+         join app.ai_models m on m.provider_id = p.id
+        where summary.provider_key = p.provider_key
+          and summary.model_id = m.model_id`
+    );
     await client.query("commit");
     return c.json({ ok: true, updated });
   } catch (error) {
