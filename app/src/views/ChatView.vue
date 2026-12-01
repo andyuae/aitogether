@@ -275,7 +275,9 @@ function modelForTurn(template: Model, turnKey: string): Model {
 
 function sanitizeMarkdown(text: string) {
   return DOMPurify.sanitize(marked.parse(text) as string, {
-    USE_PROFILES: { html: true }
+    USE_PROFILES: { html: true },
+    FORBID_TAGS: ['font'],
+    FORBID_ATTR: ['style']
   })
 }
 
@@ -1387,6 +1389,7 @@ function statusText(model: Model) {
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
   padding: 12px 14px;
+  font-family: var(--font);
   font-size: 12.8px;
   line-height: 1.7;
 }
@@ -1803,16 +1806,35 @@ function statusText(model: Model) {
 
 :deep(.md h1) {
   font-size: 17px;
+  font-weight: 600;
   margin: 8px 0 6px;
+  line-height: 1.45;
 }
 
 :deep(.md h2) {
   font-size: 15.5px;
+  font-weight: 600;
   margin: 12px 0 6px;
+  line-height: 1.5;
 }
 
 :deep(.md h3) {
   font-size: 14px;
+  font-weight: 600;
+  line-height: 1.55;
+}
+
+:deep(.md),
+:deep(.md p),
+:deep(.md li),
+:deep(.md blockquote),
+:deep(.md th),
+:deep(.md td) {
+  font-family: var(--font);
+}
+
+:deep(.md strong) {
+  font-weight: 600;
 }
 
 :deep(.md ul),
