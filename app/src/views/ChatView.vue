@@ -756,6 +756,19 @@ async function requestCloseSession(session: ChatSession) {
     return
   }
   try {
+    await ElMessageBox.confirm(
+      '会话会先移到回收站，30 天内随时可以恢复；超过 30 天才会自动彻底删除。',
+      '删除会话',
+      {
+        confirmButtonText: '移动到回收站',
+        cancelButtonText: '取消',
+        type: 'warning'
+      }
+    )
+  } catch {
+    return
+  }
+  try {
     await deleteConversation(session.conversationId)
     closeSession(session.key)
     ElMessage.success('会话已移入回收站，可在回收站中恢复')
