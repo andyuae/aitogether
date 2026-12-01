@@ -1,0 +1,30 @@
+name: neon-deploy
+
+on:
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install Neon CLI
+        run: npm install -g neon@latest
+      - name: Link project
+        working-directory: functions
+        run: npx neon@latest init -y --project-id restless-snow-19938821 --branch production --services postgres,functions
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+      - name: Deploy auth function
+        working-directory: functions
+        run: npx neon@latest deploy
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+      - name: Show function URL
+        working-directory: functions
+        run: npx neon@latest functions get auth || true
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
