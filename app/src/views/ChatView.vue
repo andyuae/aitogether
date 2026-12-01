@@ -793,7 +793,6 @@ function statusText(model: Model) {
 <template>
   <div class="chat-page">
     <header class="topbar">
-      <el-button type="primary" size="small" @click="newConversation">＋ 新建</el-button>
       <div class="session-tabs">
         <button
           v-for="session in sessions"
@@ -809,6 +808,9 @@ function statusText(model: Model) {
           >×</span>
         </button>
       </div>
+      <button class="new-session-btn" title="新建会话" @click="newConversation">
+        +
+      </button>
       <span class="spacer" />
       <el-dropdown @command="handleMenu">
         <el-button text>⋯</el-button>
@@ -1063,11 +1065,6 @@ function statusText(model: Model) {
   border-bottom: 1px solid var(--border);
 }
 
-.topbar > .el-button {
-  margin-bottom: 4px;
-  flex: none;
-}
-
 .topbar > .el-dropdown,
 .topbar > .avatar {
   margin-bottom: 4px;
@@ -1148,6 +1145,32 @@ function statusText(model: Model) {
 .tab-close:hover {
   background: #dfe3e9;
   color: #b33b3b;
+}
+
+.new-session-btn {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  margin-bottom: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: #26364e;
+  font: 400 22px/1 "Segoe UI", sans-serif;
+  cursor: pointer;
+}
+
+.new-session-btn:hover {
+  background: rgba(255, 255, 255, 0.72);
+  color: var(--primary);
+}
+
+.new-session-btn:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
 }
 
 .spacer {
