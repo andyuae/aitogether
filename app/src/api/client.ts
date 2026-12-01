@@ -23,7 +23,8 @@ export function getAuthToken() {
 export const api = {
   get: <T>(url: string): Promise<T> => http.get(url).then((r) => r.data as T),
   post: <T>(url: string, data?: unknown): Promise<T> =>
-    http.post(url, data).then((r) => r.data as T)
+    http.post(url, data).then((r) => r.data as T),
+  delete: <T>(url: string): Promise<T> => http.delete(url).then((r) => r.data as T)
 }
 
 export interface ChatParticipantConfig {
@@ -73,6 +74,46 @@ export interface StoredConversation {
 
 export function getConversation(conversationId: string) {
   return api.get<StoredConversation>(`/chat/conversations/${conversationId}`)
+}
+
+export interface SummaryRecord {
+  id: string
+  version: number
+  provider_key: string
+  model_id: string
+  content_markdown: string
+  tokens_in: number
+  tokens_out: number
+  cost_estimated: number
+  created_at: string
+}
+
+export function getSummaries(conversationId: string) {
+  return api.get<{ summaries: SummaryRecord[] }>(
+    `/chat/conversations/${conversationId}/summaries`
+  )
+}
+
+export async function generateSummary(conversationId: string, signal?: AbortSignal) {
+  const baseUrl = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '')
+  const response = await fetch(`${baseUrl}/chat/summaries`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${getAuthToken() || ''}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({ conversationId }),
+    signal
+  })
+  const data = await response.json().catch(() => null)
+  if (!response.ok) {
+    throw new Error(data?.message || `总结生成失败（HTTP ${response.status}）`)
+  }
+  return data as { summary: SummaryRecord }
+}
+
+export function deleteSummary(summaryId: string) {
+  return api.delete<{ ok: boolean }>(`/chat/summaries/${summaryId}`)
 }
 
 export interface ChatAttachmentPayload {

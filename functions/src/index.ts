@@ -759,6 +759,125 @@ async function callAnthropic(
   return { content, inputTokens, outputTokens };
 }
 
+async function loadSummaryTarget() {
+  const setting = await pool.query(
+    `select value from app.app_settings where key = 'summary_model' limit 1`
+  );
+  const preferred = setting.rows[0]?.value as
+    | { providerKey?: string; modelId?: string }
+    | undefined;
+  const orderedProviders = ["deepseek", "gemini", "openai", "kimi", "anthropic"];
+  const preferredProvider = preferred?.providerKey;
+  const preferredModel = preferred?.modelId;
+  const result = await pool.query(
+    `select p.provider_key, p.display_name, p.api_base_url,
+            p.encrypted_api_key, p.key_nonce,
+            m.model_id, m.input_price_per_million, m.output_price_per_million
+       from app.ai_providers p
+       join app.ai_models m on m.provider_id = p.id
+      where p.enabled = true
+        and p.key_configured = true
+        and p.encrypted_api_key is not null
+        and m.enabled = true
+        and ($1::text is null or p.provider_key = $1)
+        and ($2::text is null or m.model_id = $2)
+      order by
+        case p.provider_key
+          when 'deepseek' then 1
+          when 'gemini' then 2
+          when 'openai' then 3
+          when 'kimi' then 4
+          when 'anthropic' then 5
+          else 99
+        end,
+        m.sort_order
+      limit 1`,
+    [preferredProvider || null, preferredModel || null]
+  );
+  let row = result.rows[0];
+  if (!row && preferredProvider) {
+    const fallback = await pool.query(
+      `select p.provider_key, p.display_name, p.api_base_url,
+              p.encrypted_api_key, p.key_nonce,
+              m.model_id, m.input_price_per_million, m.output_price_per_million
+         from app.ai_providers p
+         join app.ai_models m on m.provider_id = p.id
+        where p.enabled = true
+          and p.key_configured = true
+          and p.encrypted_api_key is not null
+          and m.enabled = true
+        order by array_position($1::text[], p.provider_key), m.sort_order
+        limit 1`,
+      [orderedProviders]
+    );
+    row = fallback.rows[0];
+  }
+  return row ? mapParticipant(row) : null;
+}
+
+async function callSummaryModel(target: ChatParticipant, transcript: string) {
+  const system = [
+    "你是严谨的会议纪要助手。请阅读多位 AI 的讨论并输出中文 Markdown 纪要。",
+    "必须包含：标题、摘要、共识、分歧、下一步问题。",
+    "共识部分要标注哪些模型明确认可；分歧部分要写清各方立场与模型名称。",
+    "不得编造对话中没有出现的事实。结构清晰，适合直接阅读。"
+  ].join("\n");
+  const signal = AbortSignal.timeout(180_000);
+  if (target.protocol === "anthropic") {
+    const response = await fetch(`${target.baseUrl.replace(/\/$/, "")}/messages`, {
+      method: "POST",
+      headers: {
+        "x-api-key": target.apiKey,
+        "anthropic-version": "2023-06-01",
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        model: target.modelId,
+        max_tokens: 4096,
+        system,
+        messages: [{ role: "user", content: transcript }]
+      }),
+      signal
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = (await response.json()) as any;
+    const content = (data.content || [])
+      .filter((item: any) => item.type === "text")
+      .map((item: any) => item.text || "")
+      .join("\n");
+    return {
+      content,
+      inputTokens: Number(data.usage?.input_tokens || estimateTokens(transcript)),
+      outputTokens: Number(data.usage?.output_tokens || estimateTokens(content))
+    };
+  }
+
+  const response = await fetch(`${target.baseUrl.replace(/\/$/, "")}/chat/completions`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${target.apiKey}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      model: target.modelId,
+      stream: false,
+      messages: [
+        { role: "system", content: system },
+        { role: "user", content: transcript }
+      ]
+    }),
+    signal
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const data = (await response.json()) as any;
+  const content = String(data.choices?.[0]?.message?.content || "");
+  return {
+    content,
+    inputTokens: Number(data.usage?.prompt_tokens || estimateTokens(transcript)),
+    outputTokens: Number(data.usage?.completion_tokens || estimateTokens(content))
+  };
+}
+
 async function finishAssistantMessage(
   userId: string,
   conversationId: string,
@@ -1133,6 +1252,160 @@ app.get("/chat/conversations/:id", async (c) => {
     },
     turns
   });
+});
+
+app.get("/chat/conversations/:id/summaries", async (c) => {
+  const user = await requireUser(c);
+  if (!user) return c.json({ message: "未登录或账号已停用" }, 401);
+  const conversationId = c.req.param("id");
+  if (!/^[0-9a-f-]{36}$/i.test(conversationId)) {
+    return c.json({ message: "对话编号无效" }, 400);
+  }
+  const result = await pool.query(
+    `select s.id, s.version, s.provider_key, s.model_id, s.content_markdown,
+            s.tokens_in, s.tokens_out, s.cost_estimated, s.created_at
+       from app.summaries s
+       join app.conversations c on c.id = s.conversation_id
+      where s.conversation_id = $1 and s.user_id = $2 and c.status = 'active'
+      order by s.version`,
+    [conversationId, user.id]
+  );
+  return c.json({ summaries: result.rows });
+});
+
+app.post("/chat/summaries", async (c) => {
+  const user = await requireUser(c);
+  if (!user) return c.json({ message: "未登录或账号已停用" }, 401);
+  let body: { conversationId?: string } = {};
+  try {
+    body = await c.req.json<{ conversationId?: string }>();
+  } catch {
+    body = {};
+  }
+  const conversationId = body.conversationId || "";
+  if (!/^[0-9a-f-]{36}$/i.test(conversationId)) {
+    return c.json({ message: "对话编号无效" }, 400);
+  }
+  const conversation = await pool.query(
+    `select id from app.conversations
+      where id = $1 and user_id = $2 and status = 'active'`,
+    [conversationId, user.id]
+  );
+  if (!conversation.rows[0]) return c.json({ message: "对话不存在或已删除" }, 404);
+
+  const target = await loadSummaryTarget();
+  if (!target) return c.json({ message: "没有可用于总结的 AI 模型" }, 409);
+  const history = await loadConversationHistory(conversationId);
+  if (!history.length) return c.json({ message: "当前对话还没有可总结的内容" }, 409);
+  const transcript = history
+    .map((row: any) => {
+      const role =
+        row.role === "user"
+          ? "用户"
+          : row.provider_key === "openai"
+            ? "ChatGPT"
+            : row.provider_key === "gemini"
+              ? "Gemini"
+              : row.provider_key === "deepseek"
+                ? "DeepSeek"
+                : row.provider_key === "kimi"
+                  ? "Kimi"
+                  : row.provider_key === "anthropic"
+                    ? "Anthropic"
+                    : row.provider_key;
+      const attachmentText = Array.isArray(row.attachments)
+        ? row.attachments
+            .map((attachment: any) =>
+              attachment.status === "ok"
+                ? `[附件 ${attachment.fileName}]\n${attachment.text || ""}`
+                : `[附件 ${attachment.fileName}] 无法读取`
+            )
+            .join("\n")
+        : "";
+      return [
+        `### ${role}`,
+        row.content,
+        attachmentText ? `附件内容：\n${attachmentText}` : ""
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+    })
+    .join("\n\n")
+    .slice(0, 100_000);
+
+  try {
+    const generated = await callSummaryModel(target, transcript);
+    if (!generated.content.trim()) {
+      return c.json({ message: "总结模型没有返回内容，请重试" }, 502);
+    }
+    const versionResult = await pool.query(
+      `select coalesce(max(version), 0) + 1 as version
+         from app.summaries where conversation_id = $1`,
+      [conversationId]
+    );
+    const version = Number(versionResult.rows[0].version);
+    const cost = Number(
+      (
+        (generated.inputTokens * target.inputPrice +
+          generated.outputTokens * target.outputPrice) /
+        1_000_000
+      ).toFixed(6)
+    );
+    const inserted = await pool.query(
+      `insert into app.summaries
+        (conversation_id, user_id, version, provider_key, model_id,
+         content_markdown, tokens_in, tokens_out, cost_estimated)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       returning id, version, content_markdown, provider_key, model_id,
+                 tokens_in, tokens_out, cost_estimated, created_at`,
+      [
+        conversationId,
+        user.id,
+        version,
+        target.providerKey,
+        target.modelId,
+        generated.content.slice(0, 200_000),
+        generated.inputTokens,
+        generated.outputTokens,
+        cost
+      ]
+    );
+    const summary = inserted.rows[0];
+    await pool.query(
+      `insert into app.usage_records
+        (user_id, conversation_id, summary_id, provider_key, model_id, kind,
+         tokens_in, tokens_out, cost_estimated)
+       values ($1, $2, $3, $4, $5, 'summary', $6, $7, $8)`,
+      [
+        user.id,
+        conversationId,
+        summary.id,
+        target.providerKey,
+        target.modelId,
+        generated.inputTokens,
+        generated.outputTokens,
+        cost
+      ]
+    );
+    return c.json({ summary });
+  } catch {
+    return c.json({ message: "会议总结生成失败，请稍后重试" }, 502);
+  }
+});
+
+app.delete("/chat/summaries/:id", async (c) => {
+  const user = await requireUser(c);
+  if (!user) return c.json({ message: "未登录或账号已停用" }, 401);
+  const id = c.req.param("id");
+  if (!/^[0-9a-f-]{36}$/i.test(id)) {
+    return c.json({ message: "总结编号无效" }, 400);
+  }
+  const result = await pool.query(
+    `delete from app.summaries where id = $1 and user_id = $2 returning id`,
+    [id, user.id]
+  );
+  if (!result.rows[0]) return c.json({ message: "总结不存在或无权删除" }, 404);
+  return c.json({ ok: true });
 });
 
 app.post("/chat/stream", async (c) => {

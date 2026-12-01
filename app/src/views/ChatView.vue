@@ -7,14 +7,18 @@ import { marked } from 'marked'
 import { useAuthStore } from '@/stores/auth'
 import {
   api,
+  deleteSummary,
+  generateSummary,
   getConversation,
+  getSummaries,
   parseAttachment,
   retryChatMessage,
   streamChatTurn,
   type ChatAttachmentPayload,
   type ChatParticipantConfig,
   type StoredConversation,
-  type ChatStreamHandlers
+  type ChatStreamHandlers,
+  type SummaryRecord
 } from '@/api/client'
 
 const router = useRouter()
@@ -431,8 +435,13 @@ function removePendingAttachment(id: string) {
 const secPanel = ref(false)
 const summaryVisible = ref(false)
 const generating = ref(false)
-const generated = ref(false)
 const elapsed = ref(0)
+const summaryController = ref<AbortController | null>(null)
+const summaryTabs = ref<Array<SummaryRecord & { pending?: boolean }>>([])
+const activeSummaryId = ref<string | null>(null)
+const activeSummary = computed(
+  () => summaryTabs.value.find((summary) => summary.id === activeSummaryId.value) || null
+)
 let timer: number | undefined
 
 const expandVisible = ref(false)
@@ -716,33 +725,150 @@ function newConversation() {
   })
 }
 
-function startSummary() {
+function summaryTime(value: string) {
+  return new Intl.DateTimeFormat('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  }).format(new Date(value))
+}
+
+function summaryModelName(summary: SummaryRecord) {
+  const names: Record<string, string> = {
+    openai: 'ChatGPT',
+    gemini: 'Gemini',
+    deepseek: 'DeepSeek',
+    kimi: 'Kimi',
+    anthropic: 'Anthropic'
+  }
+  return `${names[summary.provider_key] || summary.provider_key} · ${summary.model_id}`
+}
+
+async function loadSummaryTabs() {
+  const conversationId = activeSession.value.conversationId
+  if (!conversationId) {
+    summaryTabs.value = []
+    activeSummaryId.value = null
+    return
+  }
+  const data = await getSummaries(conversationId)
+  summaryTabs.value = data.summaries
+  activeSummaryId.value = data.summaries.at(-1)?.id || null
+}
+
+async function openSummaryList() {
+  secPanel.value = false
+  summaryVisible.value = true
+  try {
+    await loadSummaryTabs()
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '总结列表读取失败')
+  }
+}
+
+async function startSummary() {
   secPanel.value = false
   if (generating.value) return
-  generating.value = true
-  generated.value = false
-  elapsed.value = 0
+  const conversationId = activeSession.value.conversationId
+  if (!conversationId) {
+    ElMessage.warning('请先发送一条消息，再进行会议总结')
+    return
+  }
   summaryVisible.value = true
+  try {
+    await loadSummaryTabs()
+  } catch {
+    // 读取失败时仍允许尝试生成新版本
+  }
+  const pendingId = `pending-${Date.now()}`
+  const pendingVersion =
+    Math.max(0, ...summaryTabs.value.map((summary) => summary.version)) + 1
+  summaryTabs.value.push({
+    id: pendingId,
+    version: pendingVersion,
+    provider_key: '',
+    model_id: '',
+    content_markdown: '',
+    tokens_in: 0,
+    tokens_out: 0,
+    cost_estimated: 0,
+    created_at: new Date().toISOString(),
+    pending: true
+  })
+  activeSummaryId.value = pendingId
+  generating.value = true
+  elapsed.value = 0
   timer = window.setInterval(() => {
     elapsed.value += 1
   }, 1000)
-  window.setTimeout(() => {
-    if (!generating.value) return
+  const controller = new AbortController()
+  summaryController.value = controller
+  try {
+    const data = await generateSummary(conversationId, controller.signal)
+    const index = summaryTabs.value.findIndex((summary) => summary.id === pendingId)
+    if (index >= 0) summaryTabs.value[index] = data.summary
+    activeSummaryId.value = data.summary.id
+    ElMessage.success(`第 ${data.summary.version} 次会议总结已生成`)
+  } catch (error) {
+    summaryTabs.value = summaryTabs.value.filter((summary) => summary.id !== pendingId)
+    activeSummaryId.value = summaryTabs.value.at(-1)?.id || null
+    if (!controller.signal.aborted) {
+      ElMessage.error(error instanceof Error ? error.message : '会议总结生成失败')
+    }
+  } finally {
     window.clearInterval(timer)
     generating.value = false
-    generated.value = true
-    ElMessage.success('会议纪要已生成（演示）')
-  }, 3200)
+    summaryController.value = null
+  }
+}
+
+function cancelSummaryGeneration() {
+  summaryController.value?.abort()
+  summaryController.value = null
+  window.clearInterval(timer)
+  summaryTabs.value = summaryTabs.value.filter((summary) => !summary.pending)
+  activeSummaryId.value = summaryTabs.value.at(-1)?.id || null
+  generating.value = false
 }
 
 function stopSummary() {
-  if (generating.value) {
-    window.clearInterval(timer)
-    generating.value = false
-    summaryVisible.value = false
-    ElMessage.info('已停止本次总结（演示）')
-  } else {
-    summaryVisible.value = false
+  if (generating.value) cancelSummaryGeneration()
+  summaryVisible.value = false
+}
+
+function beforeSummaryClose(done: () => void) {
+  if (generating.value) cancelSummaryGeneration()
+  summaryVisible.value = false
+  done()
+}
+
+function selectSummary(id: string) {
+  activeSummaryId.value = id
+}
+
+async function removeSummaryTab(summary: SummaryRecord & { pending?: boolean }) {
+  if (summary.pending) {
+    cancelSummaryGeneration()
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      `删除后「第 ${summary.version} 次」会议总结将永久消失，无法恢复。`,
+      '删除这份总结',
+      { confirmButtonText: '删除总结', cancelButtonText: '取消', type: 'warning' }
+    )
+    await deleteSummary(summary.id)
+    const index = summaryTabs.value.findIndex((item) => item.id === summary.id)
+    summaryTabs.value = summaryTabs.value.filter((item) => item.id !== summary.id)
+    if (activeSummaryId.value === summary.id) {
+      activeSummaryId.value =
+        summaryTabs.value[Math.min(index, summaryTabs.value.length - 1)]?.id || null
+    }
+    ElMessage.success('这份会议总结已删除')
+  } catch {
+    // 用户取消或接口失败时保留当前总结
   }
 }
 
@@ -973,9 +1099,9 @@ function statusText(model: Model) {
           <span>✦ 分析总结</span>
           <small>汇总共识 · 标出分歧 · 给下一步问题</small>
         </button>
-        <button class="sec-item" @click="summaryVisible = true">
+        <button class="sec-item" @click="openSummaryList">
           <span>▤ 查看已总结</span>
-          <small>{{ generated ? '本会话共 1 次总结' : '本会话还没有总结' }}</small>
+          <small>{{ summaryTabs.length ? `本会话共 ${summaryTabs.length} 次总结` : '本会话还没有总结' }}</small>
         </button>
         <button class="sec-item" @click="router.push('/settings')">
           <span>⚙ 秘书设置</span>
@@ -984,53 +1110,63 @@ function statusText(model: Model) {
       </div>
     </div>
 
-    <el-dialog v-model="summaryVisible" title="会议纪要" width="min(1080px, 96vw)" top="6vh">
+    <el-dialog
+      v-model="summaryVisible"
+      title="会议纪要"
+      width="min(1080px, 96vw)"
+      top="6vh"
+      :before-close="beforeSummaryClose"
+    >
       <template #header>
         <div class="summary-head">
           <span class="sec-avatar-sm">👩🏻‍💼</span>
           <div>
             <strong>会议纪要</strong>
-            <small>{{ generating ? '正在整理第 1 次 · 读的是本会话到目前为止的全部对话' : '5 家参与 · 本会话共 1 次总结' }}</small>
+            <small>{{ generating ? '正在生成新的总结版本' : `本会话共 ${summaryTabs.length} 次总结` }}</small>
           </div>
           <span class="spacer" />
           <el-button size="small" @click="stopSummary">{{ generating ? '停止' : '关闭' }}</el-button>
         </div>
       </template>
 
-      <div v-if="generating" class="progress">
-        <span class="sec-avatar-sm">👩🏻‍💼</span>
-        <h4>整理下一步问题…</h4>
-        <p>{{ elapsed }} 秒 · 正在通读整场讨论</p>
-        <p class="muted">模型：DeepSeek · deepseek-flash</p>
+      <div class="summary-tabs-bar">
+        <button
+          v-for="summary in summaryTabs"
+          :key="summary.id"
+          :class="['summary-tab', { active: activeSummaryId === summary.id }]"
+          @click="selectSummary(summary.id)"
+        >
+          <span>第 {{ summary.version }} 次</span>
+          <small>{{ summary.pending ? '生成中' : summaryTime(summary.created_at) }}</small>
+          <i
+            v-if="!summary.pending"
+            class="summary-tab-close"
+            title="删除这份总结"
+            @click.stop="removeSummaryTab(summary)"
+          >×</i>
+        </button>
+        <button class="summary-new-tab" title="再总结一次" @click="startSummary">＋</button>
       </div>
 
-      <div v-else-if="generated" class="minutes md">
-        <h2>第一版聚焦并行对话，密钥与成本必须先立规矩</h2>
-        <p class="muted">第 1 次总结 · 参与：DeepSeek、ChatGPT、Anthropic、Kimi、Gemini</p>
-        <div class="quote">五家一致认为第一版的核心是「一次提问、多家并排回答」，并把密钥安全和成本可见视为上线前提。</div>
-        <h3>共识</h3>
-        <ol>
-          <li>第一版必须具备多 AI 并行对话与逐字输出。<span class="tag">五家一致</span></li>
-          <li>密钥只存服务器端，页面只显示「已配置」。<span class="tag">DeepSeek·Kimi·ChatGPT</span></li>
-          <li>用量按模型、按天统计，费用必须可见。<span class="tag">五家一致</span></li>
-        </ol>
-        <h3>分歧</h3>
-        <ol>
-          <li>附件范围：Gemini 主张第一版就做；Anthropic 主张后置。</li>
-          <li>设备优先级：Anthropic 主张桌面优先；Gemini 主张移动端同步。</li>
-        </ol>
-        <h3>下一步问题</h3>
-        <ol>
-          <li>五个平台账号是否都已开通？</li>
-          <li>附件第一版做「图片 + PDF」，还是覆盖 Word / Excel / PPT？</li>
-        </ol>
+      <div v-if="activeSummary?.pending" class="progress">
+        <span class="sec-avatar-sm">👩🏻‍💼</span>
+        <h4>正在生成第 {{ activeSummary.version }} 次总结…</h4>
+        <p>{{ elapsed }} 秒 · 正在归纳共识、分歧和下一步问题</p>
+      </div>
+
+      <div v-else-if="activeSummary" class="summary-document">
+        <p class="summary-meta">
+          第 {{ activeSummary.version }} 次总结 · {{ summaryTime(activeSummary.created_at) }}
+          · 生成模型：{{ summaryModelName(activeSummary) }}
+        </p>
+        <div class="minutes md" v-html="sanitizeMarkdown(activeSummary.content_markdown)" />
         <div class="minutes-foot">
-          <el-button size="small" @click="copyText('会议纪要（演示）', '已复制纪要')">复制纪要</el-button>
+          <el-button size="small" @click="copyText(activeSummary.content_markdown, '已复制纪要')">复制纪要</el-button>
           <el-button size="small" @click="startSummary">再总结一次</el-button>
         </div>
       </div>
 
-      <el-empty v-else description="本会话还没有总结，请先点「分析总结」" />
+      <el-empty v-else description="本会话还没有总结，点击“分析总结”生成第一份纪要" />
     </el-dialog>
 
     <el-dialog v-model="expandVisible" :title="expandModel ? expandModel.providerName : ''" width="min(1180px, 96vw)" top="5vh">
@@ -1747,6 +1883,112 @@ function statusText(model: Model) {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.summary-tabs-bar {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  min-height: 45px;
+  margin: -4px -4px 14px;
+  padding: 0 4px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.summary-tabs-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.summary-tab {
+  position: relative;
+  min-width: 112px;
+  height: 38px;
+  padding: 4px 25px 4px 12px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 9px 9px 0 0;
+  background: #f2f4f7;
+  color: var(--text-2);
+  text-align: left;
+  cursor: pointer;
+}
+
+.summary-tab.active {
+  background: #fff;
+  border-color: var(--border);
+  color: var(--text-1);
+}
+
+.summary-tab span {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.summary-tab small {
+  display: block;
+  color: var(--text-3);
+  font-size: 10px;
+  line-height: 1.25;
+}
+
+.summary-tab-close {
+  position: absolute;
+  right: 5px;
+  top: 10px;
+  width: 17px;
+  height: 17px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  opacity: 0;
+  font-style: normal;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.summary-tab:hover .summary-tab-close {
+  opacity: 1;
+}
+
+.summary-tab-close:hover {
+  background: #e2e6ec;
+  color: #b13d3d;
+}
+
+.summary-new-tab {
+  width: 30px;
+  height: 30px;
+  flex: none;
+  margin-bottom: 4px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 21px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.summary-new-tab:hover {
+  background: #eef1f5;
+  color: var(--primary);
+}
+
+.summary-document {
+  max-height: 66vh;
+  overflow-y: auto;
+  padding: 2px 14px 12px;
+}
+
+.summary-meta {
+  margin: 0 0 12px;
+  color: var(--text-3);
+  font-size: 11.5px;
 }
 
 .summary-head strong,
