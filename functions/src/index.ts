@@ -1529,8 +1529,16 @@ function streamAssistantTargets(
       .slice(-3)
       .map((row) => row.content.trim().slice(0, 300))
       .filter(Boolean);
-    let searchQuestion = previousQuestions.length
-      ? `当前问题：${question}\n最近对话主题：\n${previousQuestions.join("\n")}`
+    const needsConversationContext =
+      question.trim().length <= 40 &&
+      /(它|这个|那个|这些|那些|除了|还有|哪个|上述|前面|继续|这个方案|替代)/.test(
+        question
+      );
+    const contextQuestions = needsConversationContext
+      ? previousQuestions.slice(-2)
+      : [];
+    let searchQuestion = contextQuestions.length
+      ? `当前问题：${question}\n最近对话主题：\n${contextQuestions.join("\n")}`
       : question;
     if (images.length) {
       try {
