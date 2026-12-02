@@ -188,6 +188,22 @@ interface WebSearchResult {
   authority?: number;
 }
 
+interface CurrentTimeAnchor {
+  isoUtc: string;
+  date: string;
+  time: string;
+  weekday: string;
+  year: string;
+  month: string;
+  day: string;
+  display: string;
+}
+
+interface WebSearchBatch {
+  results: WebSearchResult[];
+  queries: string[];
+}
+
 class ChatRequestError extends Error {
   constructor(
     public status: number,
@@ -641,8 +657,13 @@ function estimateTokens(text: string) {
   return Math.max(1, Math.ceil(cjk + other / 4));
 }
 
-const BASE_SYSTEM_PROMPT =
-  "你是一名严谨、直接的 AI 助手。请使用与用户相同的语言回答，并使用清晰的 Markdown 排版。每次回答都必须优先参考服务端提供的联网搜索结果；引用事实时使用 Markdown 链接并标注来源。若搜索失败或搜索结果不足，必须明确说明无法核实实时信息，不得假装已经联网。";
+const BASE_SYSTEM_PROMPT = [
+  "你是一名严谨、直接的 AI 助手。请使用与用户相同的语言回答，并使用清晰的 Markdown 排版。",
+  "服务端已经在本轮回答前强制完成联网检索。你现在看到的时间锚点和网页结果是本轮回答的权威事实来源。",
+  "不得用训练数据中的旧日期覆盖服务端提供的当前时间，也不得把过时资料描述成“当前”“最新”或“今年”。",
+  "回答事实性问题时必须参考给定网页结果，并使用 Markdown 链接标注来源。优先采用最近 12 个月、尤其是当前年度的资料；只有确有必要时才引用更早资料，并明确说明其发布时间。",
+  "如果网页结果不足以核实某个关键事实，要明确写出“现有联网资料不足以确认”，不得编造日期、价格、政策、版本或新闻。"
+].join("\n");
 
 function searchFailureMessage(error: unknown) {
   const message = error instanceof Error ? error.message : "";
@@ -670,9 +691,83 @@ async function getDeepseekApiKey() {
   );
 }
 
-async function searchWeb(query: string) {
+function currentTimeAnchor(now = new Date()): CurrentTimeAnchor {
+  const parts = new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    weekday: "long",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23"
+  }).formatToParts(now);
+  const value = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((part) => part.type === type)?.value || "";
+  const year = value("year");
+  const month = value("month");
+  const day = value("day");
+  const time = `${value("hour")}:${value("minute")}:${value("second")}`;
+  const date = `${year}-${month}-${day}`;
+  const weekday = value("weekday");
+  return {
+    isoUtc: now.toISOString(),
+    date,
+    time,
+    weekday,
+    year,
+    month,
+    day,
+    display: `${date} ${weekday} ${time}（北京时间，UTC+8）`
+  };
+}
+
+function searchDateValue(value: string | null | undefined) {
+  if (!value) return 0;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function searchYearValue(value: string | null | undefined) {
+  return Number(value?.match(/(?:19|20)\d{2}/)?.[0] || 0);
+}
+
+function sortSearchResults(results: WebSearchResult[], anchor: CurrentTimeAnchor) {
+  return [...results].sort((left, right) => {
+    const leftDate = searchDateValue(left.date);
+    const rightDate = searchDateValue(right.date);
+    const currentYear = Number(anchor.year);
+    const leftCurrentYear = searchYearValue(left.date) === currentYear ? 1 : 0;
+    const rightCurrentYear = searchYearValue(right.date) === currentYear ? 1 : 0;
+    if (leftCurrentYear !== rightCurrentYear) return rightCurrentYear - leftCurrentYear;
+    if (leftDate !== rightDate) return rightDate - leftDate;
+    return Number(right.authority || 0) - Number(left.authority || 0);
+  });
+}
+
+function dedupeSearchResults(results: WebSearchResult[]) {
+  const unique = new Map<string, WebSearchResult>();
+  for (const item of results) {
+    const key = String(item.url || item.title || "").trim().toLowerCase();
+    if (!key || unique.has(key)) continue;
+    unique.set(key, item);
+  }
+  return [...unique.values()];
+}
+
+async function searchWeb(
+  query: string,
+  originalQuestion: string,
+  anchor: CurrentTimeAnchor
+) {
   const apiKey = await getDeepseekApiKey();
-  const normalizedQuery = [...query.trim()].slice(0, 128).join("") || "最新信息";
+  const normalizedQuery =
+    [...query.trim().replace(/\s+/g, " ")].slice(0, 220).join("") ||
+    `${anchor.year}年${anchor.month}月最新信息`;
+  const normalizedOriginal =
+    [...originalQuestion.trim().replace(/\s+/g, " ")].slice(0, 600).join("") ||
+    normalizedQuery;
   const response = await fetch("https://api.deepseek.com/v1/tools/search", {
     method: "POST",
     headers: {
@@ -681,8 +776,8 @@ async function searchWeb(query: string) {
     },
     body: JSON.stringify({
       query: normalizedQuery,
-      ori_question: normalizedQuery,
-      count: 6,
+      ori_question: `当前北京时间是 ${anchor.display}。${normalizedOriginal}`,
+      count: 8,
       need_content: false
     }),
     signal: AbortSignal.timeout(30_000)
@@ -692,38 +787,74 @@ async function searchWeb(query: string) {
     throw new Error(`HTTP ${response.status}`);
   }
   const data = (await response.json()) as { results?: WebSearchResult[] };
-  return Array.isArray(data.results) ? data.results.slice(0, 6) : [];
+  return Array.isArray(data.results) ? data.results.slice(0, 8) : [];
 }
 
-function buildSearchContext(results: WebSearchResult[], errorMessage: string | null) {
-  const now = new Intl.DateTimeFormat("zh-CN", {
-    timeZone: "Asia/Shanghai",
-    dateStyle: "full",
-    timeStyle: "medium"
-  }).format(new Date());
+async function searchLatestWeb(
+  question: string,
+  anchor: CurrentTimeAnchor
+): Promise<WebSearchBatch> {
+  const normalized = question.trim().replace(/\s+/g, " ").slice(0, 320);
+  const queries = [
+    `${normalized} ${anchor.year}年${anchor.month}月 最新资料 官方来源`,
+    `${normalized} ${anchor.year} 最新消息 最近更新`
+  ];
+  const results: WebSearchResult[] = [];
+  let lastError: unknown = null;
+  for (const query of queries) {
+    try {
+      results.push(...(await searchWeb(query, question, anchor)));
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  const merged = sortSearchResults(dedupeSearchResults(results), anchor).slice(0, 10);
+  if (!merged.length && lastError) throw lastError;
+  return { results: merged, queries };
+}
+
+function buildSearchContext(
+  results: WebSearchResult[],
+  errorMessage: string | null,
+  anchor: CurrentTimeAnchor,
+  queries: string[] = []
+) {
   if (errorMessage) {
-    return `联网搜索状态：失败（${errorMessage}）。当前北京时间：${now}。本轮没有可用的实时网页结果，请明确告知用户暂时无法核实实时信息。`;
+    return `联网搜索状态：失败（${errorMessage}）。服务端时间锚点：${anchor.display}。本轮没有可用的实时网页结果。`;
   }
   if (!results.length) {
-    return `联网搜索状态：已完成，但没有找到匹配结果。当前北京时间：${now}。请明确说明搜索结果不足，不得编造实时数据。`;
+    return `联网搜索状态：已完成，但没有找到匹配结果。服务端时间锚点：${anchor.display}。`;
   }
   const items = results.map((item, index) => {
     const summary = (item.summary || item.snippet || "").slice(0, 900);
+    const sourceYear = searchYearValue(item.date || item.title);
+    const currentYear = Number(anchor.year);
+    const freshness = sourceYear
+      ? sourceYear >= currentYear
+        ? "当前年度资料"
+        : `${currentYear - sourceYear} 年前的历史资料`
+      : "发布日期未知";
     return [
       `[${index + 1}] ${item.title || "未命名网页"}`,
       `来源：${item.url || "未提供"}`,
       item.site_name ? `站点：${item.site_name}` : "",
       item.date ? `发布时间：${item.date}` : "",
+      `资料时效：${freshness}`,
       summary ? `摘要：${summary}` : ""
     ]
       .filter(Boolean)
       .join("\n");
   });
   return [
-    `联网搜索状态：成功。当前北京时间：${now}。`,
-    "以下结果由 DeepSeek 官方联网搜索接口刚刚返回，请交叉核对后使用，并保留来源链接：",
+    `服务端时间锚点（最高优先级，不得改写）：${anchor.display}。UTC 时间：${anchor.isoUtc}。`,
+    `联网搜索状态：成功，共取得 ${results.length} 条去重后的网页结果。检索执行时间：${anchor.display}。`,
+    queries.length ? `本轮检索词：\n${queries.map((query) => `- ${query}`).join("\n")}` : "",
+    "资料新鲜度规则：必须优先使用当前年度或最近 12 个月的资料；较旧资料只能作为历史背景，不能冒充最新信息。使用事实时保留来源链接，并尽量注明资料日期。",
+    "以下结果由服务端刚刚联网取得，请先核对日期与来源，再综合分析并回答：",
     ...items
-  ].join("\n\n");
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 const TEXT_FILE_EXTENSIONS = new Set([
@@ -1097,8 +1228,10 @@ async function loadSummaryTarget() {
 }
 
 async function callSummaryModel(target: ChatParticipant, transcript: string) {
+  const time = currentTimeAnchor();
   const system = [
     "你是严谨的会议纪要助手。请阅读多位 AI 的讨论并输出中文 Markdown 纪要。",
+    `当前服务端时间锚点：${time.display}。不得使用旧训练日期覆盖该时间。`,
     "必须包含：标题、摘要、共识、分歧、下一步问题。",
     "共识部分要标注哪些模型明确认可；分歧部分要写清各方立场与模型名称。",
     "不得编造对话中没有出现的事实。结构清晰，适合直接阅读。"
@@ -1256,20 +1389,6 @@ function streamAssistantTargets(
       history.find((row) => row.role === "user" && row.turn_id === turnId)?.content ||
       [...history].reverse().find((row) => row.role === "user")?.content ||
       "";
-    await send("search", { status: "searching", message: "正在联网搜索最新信息" });
-    let searchResults: WebSearchResult[] = [];
-    let searchError: string | null = null;
-    try {
-      searchResults = await searchWeb(question);
-    } catch (error) {
-      searchError = searchFailureMessage(error);
-    }
-    await send("search", {
-      status: searchError ? "failed" : "done",
-      count: searchResults.length,
-      message: searchError || `已获取 ${searchResults.length} 条联网结果`
-    });
-    const searchContext = buildSearchContext(searchResults, searchError);
     const images = usableInlineImages(attachments);
     let imageDescriptionPromise: Promise<string> | null = null;
     const imageDescription = () => {
@@ -1278,6 +1397,80 @@ function streamAssistantTargets(
       }
       return imageDescriptionPromise;
     };
+    const timeAnchor = currentTimeAnchor();
+    await send("search", {
+      status: "searching",
+      message: `正在准备最新资料（${timeAnchor.display}）`
+    });
+
+    let searchQuestion = question;
+    if (images.length) {
+      try {
+        const description = await imageDescription();
+        searchQuestion = `${question}\n图片识别内容：${description.slice(0, 1200)}`;
+      } catch {
+        // 图片识别失败时仍用原始问题执行强制联网检索。
+      }
+    }
+
+    let searchBatch: WebSearchBatch = { results: [], queries: [] };
+    let searchError: string | null = null;
+    try {
+      searchBatch = await searchLatestWeb(searchQuestion, timeAnchor);
+    } catch (error) {
+      searchError = searchFailureMessage(error);
+    }
+
+    if (searchError || !searchBatch.results.length) {
+      const message = searchError
+        ? `本次联网检索失败（${searchError}），已停止回答，避免使用过时或未核实的信息。`
+        : "本次联网检索没有取得可用网页资料，已停止回答，避免使用过时或未核实的信息。";
+      await send("search", {
+        status: "failed",
+        count: 0,
+        message
+      });
+      await Promise.all(
+        targets.map(async (target) => {
+          try {
+            await finishAssistantMessage(
+              userId,
+              conversationId,
+              target,
+              "",
+              "failed",
+              estimateTokens(question),
+              0,
+              message
+            );
+          } catch {
+            // 单个消息保存失败时仍向页面报告联网拦截结果。
+          }
+          await send("error", {
+            messageId: target.messageId,
+            providerKey: target.providerKey,
+            modelId: target.modelId,
+            message,
+            stopped: false
+          });
+        })
+      );
+      await send("turn_done", { conversationId, turnId });
+      return;
+    }
+
+    await send("search", {
+      status: "done",
+      count: searchBatch.results.length,
+      time: timeAnchor.display,
+      message: `已于 ${timeAnchor.display} 联网检索 ${searchBatch.results.length} 条最新资料`
+    });
+    const searchContext = buildSearchContext(
+      searchBatch.results,
+      null,
+      timeAnchor,
+      searchBatch.queries
+    );
 
     await Promise.all(
       targets.map(async (target) => {
