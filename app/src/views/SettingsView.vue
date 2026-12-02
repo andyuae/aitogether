@@ -21,14 +21,25 @@ interface Provider {
   configured: boolean
   enabled: boolean
   status: 'idle' | 'testing' | 'ok' | 'fail'
+  supportsHeat: boolean
+  modelOptions: Record<string, { heat: HeatLevel; temperature: number }>
 }
 
+type HeatLevel = 'default' | 'low' | 'high' | 'max'
+
+const heatOptions: Array<{ value: HeatLevel; label: string }> = [
+  { value: 'default', label: '默认' },
+  { value: 'low', label: '低' },
+  { value: 'high', label: '高' },
+  { value: 'max', label: '最高' }
+]
+
 const providers = reactive<Provider[]>([
-  { key: 'openai', name: 'ChatGPT', dot: '#3d8bfd', baseUrl: 'https://api.openai.com/v1', models: ['gpt-6.1-terra'], selectedModels: ['gpt-6.1-terra'], configured: true, enabled: true, status: 'idle' },
-  { key: 'gemini', name: 'Gemini', dot: '#34a853', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', models: ['gemini-3.8-flash'], selectedModels: ['gemini-3.8-flash'], configured: true, enabled: true, status: 'idle' },
-  { key: 'deepseek', name: 'DeepSeek', dot: '#2f6bff', baseUrl: 'https://api.deepseek.com/v1', models: ['deepseek-flash'], selectedModels: ['deepseek-flash'], configured: true, enabled: true, status: 'idle' },
-  { key: 'kimi', name: 'Kimi', dot: '#16a34a', baseUrl: 'https://api.moonshot.cn/v1', models: ['kimi-k3'], selectedModels: ['kimi-k3'], configured: true, enabled: true, status: 'idle' },
-  { key: 'anthropic', name: 'Anthropic', dot: '#d97757', baseUrl: 'https://api.anthropic.com/v1', models: ['claude-opus-5-5'], selectedModels: ['claude-opus-5-5'], configured: true, enabled: true, status: 'idle' }
+  { key: 'openai', name: 'ChatGPT', dot: '#3d8bfd', baseUrl: 'https://api.openai.com/v1', models: ['gpt-6.1-terra'], selectedModels: ['gpt-6.1-terra'], configured: true, enabled: true, status: 'idle', supportsHeat: false, modelOptions: {} },
+  { key: 'gemini', name: 'Gemini', dot: '#34a853', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', models: ['gemini-3.8-flash'], selectedModels: ['gemini-3.8-flash'], configured: true, enabled: true, status: 'idle', supportsHeat: false, modelOptions: {} },
+  { key: 'deepseek', name: 'DeepSeek', dot: '#2f6bff', baseUrl: 'https://api.deepseek.com/v1', models: ['deepseek-flash'], selectedModels: ['deepseek-flash'], configured: true, enabled: true, status: 'idle', supportsHeat: true, modelOptions: {} },
+  { key: 'kimi', name: 'Kimi', dot: '#16a34a', baseUrl: 'https://api.moonshot.cn/v1', models: ['kimi-k3'], selectedModels: ['kimi-k3'], configured: true, enabled: true, status: 'idle', supportsHeat: false, modelOptions: {} },
+  { key: 'anthropic', name: 'Anthropic', dot: '#d97757', baseUrl: 'https://api.anthropic.com/v1', models: ['claude-opus-5-5'], selectedModels: ['claude-opus-5-5'], configured: true, enabled: true, status: 'idle', supportsHeat: false, modelOptions: {} }
 ])
 
 const keyInput = reactive<Record<string, string>>({})
@@ -97,12 +108,55 @@ async function fetchModels(p: Provider) {
     const res = await api.post<{ models: string[] }>(`/providers/${p.key}/models`)
     p.models = res.models
     p.selectedModels = [...res.models]
+    for (const modelId of p.models) {
+      if (!p.modelOptions[modelId]) {
+        p.modelOptions[modelId] = { heat: 'default', temperature: 0.7 }
+      }
+    }
     ElMessage.success(`${p.name} 已拉取 ${res.models.length} 个模型`)
   } catch (error) {
     const message =
       (error as { response?: { data?: { message?: string } } })?.response?.data?.message ||
       '拉取模型失败'
     ElMessage.error(message)
+  }
+}
+
+function getModelOption(p: Provider, modelId: string) {
+  return p.modelOptions[modelId] || { heat: 'default' as HeatLevel, temperature: 0.7 }
+}
+
+function ensureModelOption(p: Provider, modelId: string) {
+  if (!p.modelOptions[modelId]) {
+    p.modelOptions[modelId] = { heat: 'default', temperature: 0.7 }
+  }
+  return p.modelOptions[modelId]!
+}
+
+async function saveModelHeat(p: Provider, modelId: string, heat: HeatLevel) {
+  ensureModelOption(p, modelId).heat = heat
+  try {
+    await api.post(`/providers/${p.key}/model-options`, { modelId, heat })
+    ElMessage.success(`${modelId} 思考强度已保存`)
+  } catch (error) {
+    ElMessage.error(apiErrorMessage(error, '思考强度保存失败'))
+  }
+}
+
+function updateModelTemperature(p: Provider, modelId: string, value: number) {
+  ensureModelOption(p, modelId).temperature = Number(value)
+}
+
+async function saveModelTemperature(p: Provider, modelId: string) {
+  const temperature = ensureModelOption(p, modelId).temperature
+  try {
+    await api.post(`/providers/${p.key}/model-options`, {
+      modelId,
+      temperature
+    })
+    ElMessage.success(`${modelId} 温度已保存`)
+  } catch (error) {
+    ElMessage.error(apiErrorMessage(error, '温度保存失败'))
   }
 }
 
@@ -133,6 +187,8 @@ async function loadProviders() {
         enabled: boolean
         models: string[]
         selectedModels: string[]
+        supportsHeat: boolean
+        modelOptions: Record<string, { heat: HeatLevel; temperature: number }>
       }>
     }>('/providers')
     for (const remote of data.providers) {
@@ -143,6 +199,13 @@ async function loadProviders() {
       local.enabled = remote.enabled
       if (remote.models.length) local.models = remote.models
       local.selectedModels = remote.selectedModels
+      local.supportsHeat = remote.supportsHeat
+      local.modelOptions = remote.modelOptions || {}
+      for (const modelId of local.models) {
+        if (!local.modelOptions[modelId]) {
+          local.modelOptions[modelId] = { heat: 'default', temperature: 0.7 }
+        }
+      }
     }
   } catch {
     ElMessage.error('加载 AI 配置失败，请确认已登录超级管理员')
@@ -693,10 +756,54 @@ const tabs: Array<{ key: Tab; label: string }> = [
               <el-tag v-if="p.configured" type="success" size="small">已配置</el-tag>
               <el-tag v-else type="info" size="small">未配置</el-tag>
               <span class="models-label">模型</span>
-              <el-checkbox-group v-model="p.selectedModels" @change="autoSave(p)" class="models-inline">
-                <el-checkbox v-for="m in p.models" :key="m" :value="m">
-                  <span class="conn-dot" :class="p.status" />{{ m }}
-                </el-checkbox>
+              <el-checkbox-group
+                v-model="p.selectedModels"
+                class="model-config-group"
+                @change="autoSave(p)"
+              >
+                <div
+                  v-for="m in p.models"
+                  :key="m"
+                  :class="['model-config-item', { selected: p.selectedModels.includes(m) }]"
+                >
+                  <el-checkbox :value="m">
+                    <span class="conn-dot" :class="p.status" />{{ m }}
+                  </el-checkbox>
+                  <div v-if="p.selectedModels.includes(m)" class="model-parameter">
+                    <template v-if="p.supportsHeat">
+                      <span class="parameter-label">热度</span>
+                      <el-select
+                        :model-value="getModelOption(p, m).heat"
+                        size="small"
+                        class="heat-select"
+                        @change="saveModelHeat(p, m, $event as HeatLevel)"
+                      >
+                        <el-option
+                          v-for="heat in heatOptions"
+                          :key="heat.value"
+                          :label="heat.label"
+                          :value="heat.value"
+                        />
+                      </el-select>
+                    </template>
+                    <template v-else>
+                      <span class="parameter-label">温度</span>
+                      <el-slider
+                        :model-value="getModelOption(p, m).temperature"
+                        :min="0"
+                        :max="2"
+                        :step="0.1"
+                        :show-tooltip="false"
+                        class="temperature-slider"
+                        @input="updateModelTemperature(p, m, $event as number)"
+                        @change="saveModelTemperature(p, m)"
+                      />
+                      <b class="temperature-value">
+                        {{ getModelOption(p, m).temperature.toFixed(1) }}
+                      </b>
+                    </template>
+                  </div>
+                </div>
               </el-checkbox-group>
               <span class="spacer" />
             </div>
@@ -1189,6 +1296,70 @@ const tabs: Array<{ key: Tab; label: string }> = [
 .models-inline :deep(.el-checkbox) {
   margin-right: 0;
   height: 20px;
+}
+
+.model-config-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.model-config-item {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 24px;
+  padding: 1px 5px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+}
+
+.model-config-item.selected {
+  background: #f5f8ff;
+  border-color: #e1e9fa;
+}
+
+.model-config-group :deep(.el-checkbox) {
+  height: 22px;
+  margin-right: 0;
+}
+
+.model-parameter {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 5px;
+  border-left: 1px solid #dce4f0;
+}
+
+.parameter-label {
+  color: var(--text-3);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.heat-select {
+  width: 68px;
+}
+
+.heat-select :deep(.el-select__wrapper) {
+  min-height: 22px;
+  padding: 1px 6px;
+  font-size: 11px;
+}
+
+.temperature-slider {
+  width: 76px;
+  margin: 0;
+}
+
+.temperature-value {
+  width: 22px;
+  color: var(--primary-dark);
+  font-size: 10.5px;
+  text-align: right;
 }
 
 .radio-card {

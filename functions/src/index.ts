@@ -148,6 +148,8 @@ interface ChatParticipant {
   apiKey: string;
   modelId: string;
   supportsVision: boolean;
+  reasoningEffort?: HeatLevel;
+  temperature?: number;
   inputPrice: number;
   outputPrice: number;
 }
@@ -195,6 +197,65 @@ class ChatRequestError extends Error {
   }
 }
 
+type HeatLevel = "low" | "high" | "max";
+
+const HEAT_LEVELS = new Set<HeatLevel>(["low", "high", "max"]);
+
+interface StoredModelOption {
+  heat?: string;
+  temperature?: number | null;
+}
+
+function modelOptionKey(providerKey: string, modelId: string) {
+  return `${providerKey}:${modelId}`;
+}
+
+async function loadAiModelOptions() {
+  const result = await pool.query(
+    `select value from app.app_settings where key = 'ai_model_options' limit 1`
+  );
+  const value = result.rows[0]?.value;
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, StoredModelOption>)
+    : {};
+}
+
+function withConfiguredModelOptions(
+  participant: ChatParticipant,
+  options: Record<string, StoredModelOption>
+): ChatParticipant {
+  const configured = options[modelOptionKey(participant.providerKey, participant.modelId)];
+  const heat = configured?.heat;
+  const temperature =
+    configured?.temperature !== null &&
+    configured?.temperature !== undefined &&
+    Number.isFinite(Number(configured.temperature)) &&
+    Number(configured.temperature) >= 0 &&
+    Number(configured.temperature) <= 2
+      ? Number(configured.temperature)
+      : undefined;
+  return {
+    ...participant,
+    reasoningEffort: heat && HEAT_LEVELS.has(heat as HeatLevel)
+      ? (heat as HeatLevel)
+      : undefined,
+    temperature: participant.providerKey === "deepseek" ? undefined : temperature
+  };
+}
+
+function modelParameterOptions(target: ChatParticipant) {
+  if (target.providerKey === "deepseek" && target.reasoningEffort) {
+    return {
+      reasoning_effort: target.reasoningEffort,
+      thinking: { type: "enabled" }
+    };
+  }
+  if (target.providerKey !== "deepseek" && target.temperature !== undefined) {
+    return { temperature: target.temperature };
+  }
+  return {};
+}
+
 function providerProtocol(key: ProviderKey, baseUrl: string): "openai" | "anthropic" {
   return key === "anthropic" && /api\.anthropic\.com/i.test(baseUrl)
     ? "anthropic"
@@ -230,6 +291,7 @@ function mapParticipant(row: any): ChatParticipant {
       String(row.model_id || ""),
       Boolean(row.supports_vision)
     ),
+    reasoningEffort: undefined,
     inputPrice: Number(row.input_price_per_million || 0),
     outputPrice: Number(row.output_price_per_million || 0)
   };
@@ -259,9 +321,10 @@ async function loadEnabledParticipants() {
         m.sort_order,
         m.model_id`
   );
+  const options = await loadAiModelOptions();
   return result.rows
     .filter((row: any) => safeProvider(row.provider_key))
-    .map(mapParticipant);
+    .map((row: any) => withConfiguredModelOptions(mapParticipant(row), options));
 }
 
 async function loadRetryTarget(userId: string, messageId: string) {
@@ -288,11 +351,15 @@ async function loadRetryTarget(userId: string, messageId: string) {
   );
   const row = result.rows[0];
   if (!row) throw new ChatRequestError(404, "该回答不可重试，请检查模型是否仍已启用");
+  const options = await loadAiModelOptions();
   return {
     conversationId: row.conversation_id as string,
     turnId: (row.turn_id || crypto.randomUUID()) as string,
     target: {
-      ...mapParticipant({ ...row, provider_key: row.provider_key }),
+      ...withConfiguredModelOptions(
+        mapParticipant({ ...row, provider_key: row.provider_key }),
+        options
+      ),
       messageId: row.message_id
     } as StreamTarget
   };
@@ -726,9 +793,10 @@ async function loadVisionTarget() {
         m.model_id
       limit 20`
   );
+  const options = await loadAiModelOptions();
   return (
     result.rows
-      .map(mapParticipant)
+      .map((row: any) => withConfiguredModelOptions(mapParticipant(row), options))
       .find((participant) => participant.supportsVision) || null
   );
 }
@@ -747,6 +815,7 @@ async function parseImageWithVision(file: File) {
       model: target.modelId,
       stream: false,
       max_tokens: 2000,
+      ...modelParameterOptions(target),
       messages: [
         {
           role: "user",
@@ -844,6 +913,7 @@ async function callOpenAICompatible(
     model: target.modelId,
     stream: true,
     stream_options: { include_usage: true },
+    ...modelParameterOptions(target),
     messages: [
       {
         role: "system",
@@ -937,6 +1007,7 @@ async function callAnthropic(
       model: target.modelId,
       max_tokens: 4096,
       stream: true,
+      ...modelParameterOptions(target),
       system: `${BASE_SYSTEM_PROMPT}\n\n${searchContext}`,
       messages: anthropicMessages
     }),
@@ -1020,7 +1091,9 @@ async function loadSummaryTarget() {
     );
     row = fallback.rows[0];
   }
-  return row ? mapParticipant(row) : null;
+  if (!row) return null;
+  const options = await loadAiModelOptions();
+  return withConfiguredModelOptions(mapParticipant(row), options);
 }
 
 async function callSummaryModel(target: ChatParticipant, transcript: string) {
@@ -1042,6 +1115,7 @@ async function callSummaryModel(target: ChatParticipant, transcript: string) {
       body: JSON.stringify({
         model: target.modelId,
         max_tokens: 4096,
+        ...modelParameterOptions(target),
         system,
         messages: [{ role: "user", content: transcript }]
       }),
@@ -1069,6 +1143,7 @@ async function callSummaryModel(target: ChatParticipant, transcript: string) {
     body: JSON.stringify({
       model: target.modelId,
       stream: false,
+      ...modelParameterOptions(target),
       messages: [
         { role: "system", content: system },
         { role: "user", content: transcript }
@@ -1858,6 +1933,7 @@ async function listRemoteModels(key: ProviderKey, baseUrl: string, apiKey: strin
 app.get("/providers", async (c) => {
   if (!(await requireAdmin(c))) return c.json({ message: "无权限" }, 403);
   const result = [];
+  const modelOptions = await loadAiModelOptions();
   for (const key of Object.keys(PROVIDERS) as ProviderKey[]) {
     const row = await ensureProvider(key);
     const models = await pool.query(
@@ -1871,7 +1947,20 @@ app.get("/providers", async (c) => {
       configured: row.key_configured,
       enabled: row.enabled,
       models: models.rows.map((m: any) => m.model_id),
-      selectedModels: models.rows.filter((m: any) => m.enabled).map((m: any) => m.model_id)
+      selectedModels: models.rows.filter((m: any) => m.enabled).map((m: any) => m.model_id),
+      supportsHeat: key === "deepseek",
+      modelOptions: Object.fromEntries(
+        models.rows.map((m: any) => [
+          m.model_id,
+          {
+            heat: modelOptions[modelOptionKey(key, m.model_id)]?.heat || "default",
+            temperature:
+              typeof modelOptions[modelOptionKey(key, m.model_id)]?.temperature === "number"
+                ? modelOptions[modelOptionKey(key, m.model_id)]?.temperature
+                : 0.7
+          }
+        ])
+      )
     });
   }
   return c.json({ providers: result });
@@ -1962,6 +2051,57 @@ app.post("/providers/:key/settings", async (c) => {
     }
   }
   return c.json({ ok: true });
+});
+
+app.post("/providers/:key/model-options", async (c) => {
+  if (!(await requireAdmin(c))) return c.json({ message: "无权限" }, 403);
+  const key = safeProvider(c.req.param("key"));
+  if (!key) return c.json({ message: "未知平台" }, 400);
+  let body: { modelId?: string; heat?: string; temperature?: number };
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ message: "模型参数格式不正确" }, 400);
+  }
+  const modelId = String(body.modelId || "");
+  if (!modelId) return c.json({ message: "请选择模型" }, 400);
+  const row = await ensureProvider(key);
+  const model = await pool.query(
+    `select model_id from app.ai_models
+      where provider_id = $1 and model_id = $2 limit 1`,
+    [row.id, modelId]
+  );
+  if (!model.rows[0]) return c.json({ message: "模型不存在" }, 404);
+
+  const options = await loadAiModelOptions();
+  const optionKey = modelOptionKey(key, modelId);
+  if (key === "deepseek") {
+    const heat = String(body.heat || "default");
+    if (
+      heat !== "default" &&
+      heat !== "low" &&
+      heat !== "high" &&
+      heat !== "max"
+    ) {
+      return c.json({ message: "DeepSeek 思考强度不正确" }, 400);
+    }
+    options[optionKey] = { heat, temperature: null };
+  } else {
+    const temperature = Number(body.temperature);
+    if (!Number.isFinite(temperature) || temperature < 0 || temperature > 2) {
+      return c.json({ message: "温度必须在 0 到 2 之间" }, 400);
+    }
+    options[optionKey] = { heat: "default", temperature };
+  }
+
+  await pool.query(
+    `insert into app.app_settings (key, value, updated_at)
+     values ('ai_model_options', $1::jsonb, now())
+     on conflict (key) do update
+       set value = excluded.value, updated_at = now()`,
+    [JSON.stringify(options)]
+  );
+  return c.json({ ok: true, option: options[optionKey] });
 });
 
 function shanghaiMonth(value: string | undefined) {
