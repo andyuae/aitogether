@@ -5,8 +5,10 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import dayjs from 'dayjs'
 import { api } from '@/api/client'
 import BrandLogo from '@/components/BrandLogo.vue'
+import { useAuthStore } from '@/stores/auth'
 
 const router = useRouter()
+const auth = useAuthStore()
 
 type Tab = 'keys' | 'secretary' | 'usage' | 'users'
 const activeTab = ref<Tab>('keys')
@@ -225,7 +227,14 @@ async function loadProviders() {
   }
 }
 
-onMounted(loadProviders)
+onMounted(() => {
+  void loadProviders()
+  if (!auth.user) {
+    void auth.fetchMe().catch(() => {
+      ElMessage.error('登录信息已失效，请重新登录')
+    })
+  }
+})
 
 interface SummaryProvider {
   key: string
@@ -551,6 +560,7 @@ function apiErrorMessage(error: unknown, fallback: string) {
 const users = ref<AppUser[]>([])
 const usersLoading = ref(false)
 const userSaving = ref(false)
+const userStatusSavingId = ref('')
 const addVisible = ref(false)
 const addForm = reactive({ username: '', password: '', confirmPassword: '' })
 const editVisible = ref(false)
@@ -672,13 +682,13 @@ async function submitEditUser() {
   }
 }
 
-async function toggleUser(user: AppUser) {
+async function toggleUser(user: AppUser, enabled: boolean) {
   if (user.role === 'super_admin') {
     ElMessage.warning('超级管理员账号不能停用')
     return
   }
+  userStatusSavingId.value = user.id
   try {
-    const enabled = user.status !== 'active'
     const data = await api.post<{ status: AppUser['status'] }>(
       `/admin/users/${user.id}/status`,
       { enabled }
@@ -687,6 +697,8 @@ async function toggleUser(user: AppUser) {
     ElMessage.success(enabled ? '账号已启用' : '账号已停用，旧登录会话已撤销')
   } catch (error) {
     ElMessage.error(apiErrorMessage(error, '修改账号状态失败'))
+  } finally {
+    userStatusSavingId.value = ''
   }
 }
 
@@ -716,6 +728,14 @@ async function removeUser(user: AppUser) {
 
 function formatUserTime(value: string | null) {
   return value ? dayjs(value).format('YYYY-MM-DD HH:mm') : '—'
+}
+
+function isCurrentUser(user: AppUser) {
+  return auth.user?.id === user.id
+}
+
+function userEmail(user: AppUser) {
+  return user.username.includes('@') ? user.username : '—'
 }
 
 const tabs: Array<{ key: Tab; label: string }> = [
@@ -958,62 +978,118 @@ const tabs: Array<{ key: Tab; label: string }> = [
           </p>
         </section>
 
-        <section v-else class="panel">
-          <div class="head">
-            <h3>👥 用户管理</h3>
-            <el-button type="primary" @click="openAddUser">＋ 新增用户</el-button>
+        <section v-else class="panel users-panel">
+          <div class="users-heading">
+            <div class="users-title">
+              <span class="users-icon" aria-hidden="true">👥</span>
+              <h3>用户管理</h3>
+              <span class="admin-only-badge">仅超级管理员</span>
+            </div>
+            <el-button type="primary" class="create-user-btn" @click="openAddUser">
+              <span class="create-plus">＋</span>
+              新建账号
+            </el-button>
           </div>
 
-          <el-table v-loading="usersLoading" :data="users" size="small" empty-text="暂无用户">
-            <el-table-column prop="username" label="用户名" min-width="160">
-              <template #default="scope">
-                <strong>{{ scope.row.username }}</strong>
-              </template>
-            </el-table-column>
-            <el-table-column label="角色 / 状态" min-width="140">
-              <template #default="scope">
-                <el-tag v-if="scope.row.role === 'super_admin'" type="primary">超级管理员</el-tag>
-                <el-tag v-else type="info">普通用户</el-tag>
-                <el-tag :type="scope.row.status === 'active' ? 'success' : 'danger'">
-                  {{ scope.row.status === 'active' ? '启用' : '停用' }}
-                </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="创建时间" width="140">
-              <template #default="scope">
-                {{ formatUserTime(scope.row.createdAt) }}
-              </template>
-            </el-table-column>
-            <el-table-column label="最近登录" width="150">
-              <template #default="scope">
-                {{ formatUserTime(scope.row.lastLoginAt) }}
-              </template>
-            </el-table-column>
-            <el-table-column label="操作" width="220">
-              <template #default="scope">
-                <template v-if="scope.row.role === 'super_admin'">
-                  <el-button link type="primary" @click="openEditUser(scope.row as AppUser)">
-                    修改密码
-                  </el-button>
+          <p class="users-description">
+            登录账号使用「用户名」，账号只能由超级管理员在此处创建。创建后请将用户名和初始密码当面或通过安全方式告知对方；
+            初始密码不会以明文保存在页面中。删除账号会一并清除该账号的全部会话、附件和用量记录。
+          </p>
+
+          <div class="users-table-wrap">
+            <el-table
+              v-loading="usersLoading"
+              :data="users"
+              size="small"
+              empty-text="暂无账号，请点击右上角新建账号"
+              class="users-table"
+            >
+              <el-table-column label="用户名" min-width="150">
+                <template #default="scope">
+                  <div class="username-cell">
+                    <strong>{{ scope.row.username }}</strong>
+                    <span v-if="isCurrentUser(scope.row as AppUser)" class="self-badge">我</span>
+                  </div>
                 </template>
-                <template v-else>
-                  <el-button link type="primary" @click="openEditUser(scope.row as AppUser)">
-                    编辑
-                  </el-button>
-                  <el-button link type="primary" @click="toggleUser(scope.row as AppUser)">
-                    {{ scope.row.status === 'active' ? '停用' : '启用' }}
-                  </el-button>
-                  <el-button link type="danger" @click="removeUser(scope.row as AppUser)">删除</el-button>
+              </el-table-column>
+
+              <el-table-column label="邮箱" min-width="130">
+                <template #default="scope">
+                  <span :class="{ 'empty-cell': userEmail(scope.row as AppUser) === '—' }">
+                    {{ userEmail(scope.row as AppUser) }}
+                  </span>
                 </template>
-              </template>
-            </el-table-column>
-          </el-table>
-          <p class="muted small">用户名支持中文、英文、数字、下划线；密码最短 8 位。超级管理员不可删除或停用自身。</p>
+              </el-table-column>
+
+              <el-table-column label="角色" width="100">
+                <template #default="scope">
+                  <span
+                    class="role-pill"
+                    :class="scope.row.role === 'super_admin' ? 'role-admin' : 'role-user'"
+                  >
+                    {{ scope.row.role === 'super_admin' ? '管理员' : '普通用户' }}
+                  </span>
+                </template>
+              </el-table-column>
+
+              <el-table-column label="状态" width="120">
+                <template #default="scope">
+                  <div class="status-cell">
+                    <el-switch
+                      :model-value="scope.row.status === 'active'"
+                      :disabled="scope.row.role === 'super_admin'"
+                      :loading="userStatusSavingId === scope.row.id"
+                      @change="toggleUser(scope.row as AppUser, Boolean($event))"
+                    />
+                    <span :class="{ 'status-off': scope.row.status !== 'active' }">
+                      {{ scope.row.status === 'active' ? '启用' : '停用' }}
+                    </span>
+                  </div>
+                </template>
+              </el-table-column>
+
+              <el-table-column label="初始密码" width="100">
+                <template #default>
+                  <span class="empty-cell">—</span>
+                </template>
+              </el-table-column>
+
+              <el-table-column label="最近登录" min-width="145">
+                <template #default="scope">
+                  <span :class="{ 'empty-cell': !scope.row.lastLoginAt }">
+                    {{ formatUserTime(scope.row.lastLoginAt) }}
+                  </span>
+                </template>
+              </el-table-column>
+
+              <el-table-column label="操作" width="180" align="right">
+                <template #default="scope">
+                  <div class="user-actions">
+                    <el-button link type="primary" @click="openEditUser(scope.row as AppUser)">
+                      重置密码
+                    </el-button>
+                    <el-button
+                      link
+                      type="danger"
+                      :disabled="scope.row.role === 'super_admin'"
+                      @click="removeUser(scope.row as AppUser)"
+                    >
+                      删除
+                    </el-button>
+                  </div>
+                </template>
+              </el-table-column>
+            </el-table>
+          </div>
+
+          <p class="users-footnote">
+            用户名支持中文、英文、数字、下划线和短横线；密码最短 8 位。超级管理员的用户名、启停状态和删除操作受保护。
+          </p>
         </section>
       </main>
     </div>
 
-    <el-dialog v-model="addVisible" title="新增用户" width="420px">
+    <el-dialog v-model="addVisible" title="新建账号" width="420px">
       <el-form label-position="top">
         <el-form-item label="用户名">
           <el-input v-model="addForm.username" placeholder="中文、英文、数字、下划线" />
@@ -1033,7 +1109,7 @@ const tabs: Array<{ key: Tab; label: string }> = [
       <template #footer>
         <el-button @click="addVisible = false">取消</el-button>
         <el-button type="primary" :loading="userSaving" @click="submitAddUser">
-          创建用户
+          创建账号
         </el-button>
       </template>
     </el-dialog>
@@ -1471,6 +1547,225 @@ const tabs: Array<{ key: Tab; label: string }> = [
   margin: 0 0 12px;
 }
 
+.users-panel {
+  padding: 16px 18px 14px;
+  border-color: #e7ebf2;
+  box-shadow: 0 8px 24px rgba(36, 54, 86, 0.04);
+}
+
+.users-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+}
+
+.users-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.users-title h3 {
+  margin: 0;
+  color: #172033;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.users-icon {
+  color: #3e4a5d;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.admin-only-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid #f1c687;
+  border-radius: 4px;
+  background: #fffaf1;
+  color: #b87316;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.create-user-btn {
+  min-width: 106px;
+  height: 36px;
+  border-radius: 5px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.create-plus {
+  margin-right: 4px;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.users-description {
+  max-width: 840px;
+  margin: 8px 0 14px;
+  color: #69758a;
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.users-table-wrap {
+  overflow: hidden;
+  border: 1px solid #edf0f5;
+  border-radius: 9px;
+  background: #fff;
+}
+
+.users-table {
+  width: 100%;
+}
+
+.users-table :deep(.el-table__inner-wrapper::before) {
+  display: none;
+}
+
+.users-table :deep(th.el-table__cell) {
+  height: 42px;
+  padding: 0;
+  background: #f6f7fa;
+  color: #677285;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.users-table :deep(td.el-table__cell) {
+  height: 48px;
+  padding: 0;
+  border-bottom-color: #f0f2f6;
+  color: #354052;
+  font-size: 12.5px;
+}
+
+.users-table :deep(.cell) {
+  padding: 0 18px;
+  line-height: 1.35;
+}
+
+.users-table :deep(.el-table__row:last-child td.el-table__cell) {
+  border-bottom: none;
+}
+
+.users-table :deep(.el-switch.is-disabled) {
+  opacity: 1;
+}
+
+.users-table :deep(.el-switch.is-disabled .el-switch__core) {
+  background-color: #5f8ee8;
+  border-color: #5f8ee8;
+}
+
+.username-cell {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.username-cell strong {
+  overflow: hidden;
+  color: #202839;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.self-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid #efc77c;
+  border-radius: 4px;
+  background: #fffaf1;
+  color: #b97817;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.role-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 48px;
+  height: 21px;
+  padding: 0 7px;
+  border: 1px solid;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.role-admin {
+  border-color: #f19a95;
+  background: #fffafa;
+  color: #ce6761;
+}
+
+.role-user {
+  border-color: #d8dde6;
+  background: #f8fafc;
+  color: #6b7688;
+}
+
+.status-cell {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #58667c;
+  white-space: nowrap;
+}
+
+.status-cell :deep(.el-switch) {
+  --el-switch-on-color: #5b8ee9;
+  --el-switch-off-color: #c6ccd6;
+}
+
+.status-off {
+  color: #9aa5b5;
+}
+
+.empty-cell {
+  color: #a4adba;
+}
+
+.user-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+}
+
+.user-actions :deep(.el-button) {
+  margin-left: 0;
+  font-size: 12px;
+}
+
+.user-actions :deep(.el-button.is-disabled) {
+  color: #e1a5a5;
+  opacity: 0.7;
+}
+
+.users-footnote {
+  margin: 10px 2px 0;
+  color: #9aa4b4;
+  font-size: 11px;
+}
+
 @media (max-width: 900px) {
   .layout {
     flex-direction: column;
@@ -1487,6 +1782,18 @@ const tabs: Array<{ key: Tab; label: string }> = [
   .nav button {
     white-space: nowrap;
     width: auto;
+  }
+
+  .users-heading {
+    align-items: flex-start;
+  }
+
+  .users-table-wrap {
+    overflow-x: auto;
+  }
+
+  .users-table {
+    min-width: 920px;
   }
 }
 </style>
