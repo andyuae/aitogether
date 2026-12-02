@@ -703,7 +703,6 @@ function createStreamHandlers(session: ChatSession, turn: ChatTurn): ChatStreamH
     if (!model) return
     model.content += text
     model.status = 'streaming'
-    model.searchStatus = 'done'
     scrollIfNearBottom(model)
   }
 
@@ -755,7 +754,6 @@ function createStreamHandlers(session: ChatSession, turn: ChatTurn): ChatStreamH
       model.outputTokens = event.outputTokens
       model.cost = event.cost
       model.error = ''
-      model.searchStatus = 'done'
       scrollIfNearBottom(model)
     },
     onError(event) {
