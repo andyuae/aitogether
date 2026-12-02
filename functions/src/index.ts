@@ -1105,7 +1105,8 @@ async function callOpenAIResponsesWithWebSearch(
   instructions: string,
   signal: AbortSignal,
   onDelta: (text: string) => Promise<void>,
-  onSearchAccepted: () => Promise<void>
+  onSearchAccepted: () => Promise<void>,
+  onSearchFailed: (error: unknown) => Promise<void>
 ) {
   const responseInput = messages.map((message) => ({
     role: message.role,
@@ -1118,51 +1119,66 @@ async function callOpenAIResponsesWithWebSearch(
               : { type: "input_image", image_url: part.image_url.url }
           )
   }));
-  const response = await fetch(`${target.baseUrl.replace(/\/$/, "")}/responses`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${target.apiKey}`,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
-      model: target.modelId,
-      input: responseInput,
-      instructions,
-      stream: true,
-      tools: [{ type: "web_search" }],
-      tool_choice: "auto",
-      ...modelParameterOptions(target)
-    }),
-    signal
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${target.baseUrl.replace(/\/$/, "")}/responses`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${target.apiKey}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        model: target.modelId,
+        input: responseInput,
+        instructions,
+        stream: true,
+        tools: [{ type: "web_search" }],
+        tool_choice: "auto",
+        ...modelParameterOptions(target)
+      }),
+      signal
+    });
+  } catch (error) {
+    await onSearchFailed(error);
+    return callOpenAICompatible(target, messages, instructions, signal, onDelta);
+  }
   if (!response.ok) {
     await response.body?.cancel();
-    throw new Error(`HTTP ${response.status}`);
+    await onSearchFailed(new Error(`HTTP ${response.status}`));
+    return callOpenAICompatible(target, messages, instructions, signal, onDelta);
   }
   await onSearchAccepted();
 
   let content = "";
   let inputTokens = 0;
   let outputTokens = 0;
-  await readUpstreamSse(response.body, async (eventName, data) => {
-    if (data === "[DONE]") return;
-    const parsed = JSON.parse(data);
-    const eventType = String(parsed.type || eventName || "");
-    if (eventType === "response.output_text.delta") {
-      const delta = String(parsed.delta || "");
-      if (delta) {
-        content += delta;
-        await onDelta(delta);
+  try {
+    await readUpstreamSse(response.body, async (eventName, data) => {
+      if (data === "[DONE]") return;
+      const parsed = JSON.parse(data);
+      const eventType = String(parsed.type || eventName || "");
+      if (eventType === "response.output_text.delta") {
+        const delta = String(parsed.delta || "");
+        if (delta) {
+          content += delta;
+          await onDelta(delta);
+        }
       }
+      if (eventType === "response.completed") {
+        inputTokens = Number(parsed.response?.usage?.input_tokens || inputTokens);
+        outputTokens = Number(parsed.response?.usage?.output_tokens || outputTokens);
+      }
+      if (eventType === "response.failed" || eventType === "response.incomplete") {
+        throw new Error(eventType === "response.failed" ? "RESPONSE_FAILED" : "RESPONSE_INCOMPLETE");
+      }
+    });
+  } catch (error) {
+    if (!content) {
+      await onSearchFailed(error);
+      return callOpenAICompatible(target, messages, instructions, signal, onDelta);
     }
-    if (eventType === "response.completed") {
-      inputTokens = Number(parsed.response?.usage?.input_tokens || inputTokens);
-      outputTokens = Number(parsed.response?.usage?.output_tokens || outputTokens);
-    }
-    if (eventType === "response.failed" || eventType === "response.incomplete") {
-      throw new Error(eventType === "response.failed" ? "RESPONSE_FAILED" : "RESPONSE_INCOMPLETE");
-    }
-  });
+    throw error;
+  }
   return { content, inputTokens, outputTokens };
 }
 
@@ -1172,7 +1188,8 @@ async function callAnthropic(
   searchContext: string,
   signal: AbortSignal,
   onDelta: (text: string) => Promise<void>,
-  onSearchAccepted: () => Promise<void>
+  onSearchAccepted: () => Promise<void>,
+  onSearchFailed: (error: unknown) => Promise<void>
 ) {
   const anthropicMessages = messages.map((message) => {
     if (typeof message.content === "string") return message;
@@ -1190,24 +1207,39 @@ async function callAnthropic(
       })
     };
   });
-  const response = await fetch(`${target.baseUrl.replace(/\/$/, "")}/messages`, {
+  const headers = {
+    "x-api-key": target.apiKey,
+    "anthropic-version": "2023-06-01",
+    "Content-Type": "application/json"
+  };
+  const requestBody = {
+    model: target.modelId,
+    max_tokens: 4096,
+    stream: true,
+    ...modelParameterOptions(target),
+    system: searchContext,
+    messages: anthropicMessages
+  };
+  let response = await fetch(`${target.baseUrl.replace(/\/$/, "")}/messages`, {
     method: "POST",
-    headers: {
-      "x-api-key": target.apiKey,
-      "anthropic-version": "2023-06-01",
-      "Content-Type": "application/json"
-    },
+    headers,
     body: JSON.stringify({
-      model: target.modelId,
-      max_tokens: 4096,
-      stream: true,
-      ...modelParameterOptions(target),
-      system: searchContext,
-      tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 5 }],
-      messages: anthropicMessages
+      ...requestBody,
+      tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 5 }]
     }),
     signal
   });
+  if (!response.ok) {
+    const searchError = new Error(`HTTP ${response.status}`);
+    await response.body?.cancel();
+    await onSearchFailed(searchError);
+    response = await fetch(`${target.baseUrl.replace(/\/$/, "")}/messages`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(requestBody),
+      signal
+    });
+  }
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   await onSearchAccepted();
 
@@ -1578,6 +1610,15 @@ function streamAssistantTargets(
                   modelId: target.modelId,
                   message: `${target.providerName} 原生联网已开启`
                 });
+              },
+              async (error) => {
+                await send("search", {
+                  status: "failed",
+                  providerKey: target.providerKey,
+                  modelId: target.modelId,
+                  count: 0,
+                  message: `${target.providerName} 原生联网未成功（${searchFailureMessage(error, target.providerName)}），继续回答`
+                });
               }
             );
           } else if (
@@ -1604,6 +1645,15 @@ function streamAssistantTargets(
                   providerKey: target.providerKey,
                   modelId: target.modelId,
                   message: `${target.providerName} 原生联网已开启`
+                });
+              },
+              async (error) => {
+                await send("search", {
+                  status: "failed",
+                  providerKey: target.providerKey,
+                  modelId: target.modelId,
+                  count: 0,
+                  message: `${target.providerName} 原生联网未成功（${searchFailureMessage(error, target.providerName)}），继续回答`
                 });
               }
             );
