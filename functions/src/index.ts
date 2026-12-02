@@ -1412,49 +1412,14 @@ function streamAssistantTargets(
       searchError = searchFailureMessage(error);
     }
 
-    if (searchError || !searchBatch.results.length) {
-      const message = searchError
-        ? `本次联网检索失败（${searchError}），已停止回答，避免使用过时或未核实的信息。`
-        : "本次联网检索没有取得可用网页资料，已停止回答，避免使用过时或未核实的信息。";
-      await send("search", {
-        status: "failed",
-        count: 0,
-        message
-      });
-      await Promise.all(
-        targets.map(async (target) => {
-          try {
-            await finishAssistantMessage(
-              userId,
-              conversationId,
-              target,
-              "",
-              "failed",
-              estimateTokens(question),
-              0,
-              message
-            );
-          } catch {
-            // 单个消息保存失败时仍向页面报告联网拦截结果。
-          }
-          await send("error", {
-            messageId: target.messageId,
-            providerKey: target.providerKey,
-            modelId: target.modelId,
-            message,
-            stopped: false
-          });
-        })
-      );
-      await send("turn_done", { conversationId, turnId });
-      return;
-    }
-
+    const searchSucceeded = !searchError && searchBatch.results.length > 0;
     await send("search", {
-      status: "done",
+      status: searchSucceeded ? "done" : "failed",
       count: searchBatch.results.length,
       time: timeAnchor.display,
-      message: `已于 ${timeAnchor.display} 联网检索 ${searchBatch.results.length} 条最新资料`
+      message: searchSucceeded
+        ? `已于 ${timeAnchor.display} 联网检索 ${searchBatch.results.length} 条资料`
+        : `本次联网检索未成功${searchError ? `（${searchError}）` : ""}，继续正常回答`
     });
     const searchContext = buildSearchContext(searchBatch.results, timeAnchor);
 
