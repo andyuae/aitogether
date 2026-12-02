@@ -652,11 +652,11 @@ function estimateTokens(text: string) {
   return Math.max(1, Math.ceil(cjk + other / 4));
 }
 
-function searchFailureMessage(error: unknown) {
+function searchFailureMessage(error: unknown, providerName = "联网搜索") {
   const message = error instanceof Error ? error.message : "";
   if (error instanceof Error && error.name === "AbortError") return "联网搜索超时";
   if (message.includes("SEARCH_NOT_CONFIGURED")) return "DeepSeek 密钥尚未配置";
-  if (message.includes("401")) return "DeepSeek 密钥无法使用联网搜索";
+  if (message.includes("401")) return `${providerName} 密钥无法使用联网搜索`;
   if (message.includes("402")) return "联网搜索额度不足";
   if (message.includes("429")) return "联网搜索请求过于频繁";
   if (message.includes("400")) return "联网搜索请求参数异常";
@@ -1527,7 +1527,7 @@ function streamAssistantTargets(
                 providerKey: target.providerKey,
                 modelId: target.modelId,
                 count: 0,
-                message: `${target.providerName} 联网未成功（${searchFailureMessage(error)}），继续回答`
+                message: `${target.providerName} 联网未成功（${searchFailureMessage(error, target.providerName)}），继续回答`
               });
             }
           } else {
