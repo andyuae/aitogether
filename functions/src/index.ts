@@ -828,8 +828,7 @@ function buildSearchContext(results: WebSearchResult[], anchor: CurrentTimeAncho
   });
   return [
     `当前日期：${anchor.date}（北京时间，UTC+8）。`,
-    "请优先参考最近 12 个月内发布或更新的资料；较早资料仅用于对照。分析这些资料后，按你的原有风格回答。",
-    "刚刚联网检索到的资料：",
+    "请优先参考最近 12 个月内发布或更新的资料；较早资料仅用于对照参考。分析这些资料后，再回答我。",
     ...items
   ].join("\n\n");
 }
