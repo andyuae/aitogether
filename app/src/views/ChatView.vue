@@ -2706,6 +2706,17 @@ function searchStatusTitle(model: Model) {
   padding: 5px 7px;
 }
 
+:deep(.md .katex-display) {
+  margin: 10px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+:deep(.md .math-plain) {
+  font-family: var(--font);
+  color: var(--text);
+}
+
 @media (max-width: 900px) {
   .ai-row {
     grid-template-columns: 1fr;
