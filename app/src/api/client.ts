@@ -207,6 +207,7 @@ export interface ChatStreamHandlers {
   }) => void
   onSearch?: (event: {
     status: 'searching' | 'done' | 'failed'
+    source?: 'native' | 'fallback'
     count?: number
     message?: string
     providerKey?: string

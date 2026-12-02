@@ -37,6 +37,8 @@ interface Model {
   messageId: string | null
   status: 'idle' | 'waiting' | 'streaming' | 'completed' | 'failed' | 'stopped'
   searchStatus: 'idle' | 'searching' | 'done' | 'failed'
+  searchSource: '' | 'native' | 'fallback'
+  searchMessage: string
   error: string
   inputTokens: number
   outputTokens: number
@@ -173,6 +175,8 @@ function savedModel(
     messageId: answer.id,
     status,
     searchStatus: answer.status === 'completed' ? 'done' : 'idle',
+    searchSource: '',
+    searchMessage: answer.status === 'completed' ? '已完成联网' : '',
     error:
       status === 'stopped' && !answer.error
         ? '上次回答因页面关闭而中断，可重试。'
@@ -298,6 +302,8 @@ function toModel(participant: ChatParticipantConfig): Model {
     messageId: null,
     status: 'idle',
     searchStatus: 'idle',
+    searchSource: '',
+    searchMessage: '',
     error: '',
     inputTokens: 0,
     outputTokens: 0,
@@ -313,6 +319,8 @@ function modelForTurn(template: Model, turnKey: string): Model {
     messageId: null,
     status: 'waiting',
     searchStatus: 'searching',
+    searchSource: 'native',
+    searchMessage: '搜索中',
     error: '',
     inputTokens: 0,
     outputTokens: 0,
@@ -731,6 +739,8 @@ function createStreamHandlers(session: ChatSession, turn: ChatTurn): ChatStreamH
         modelByMessage.set(assistant.messageId, model)
         model.status = 'streaming'
         model.searchStatus = 'searching'
+        model.searchSource = 'native'
+        model.searchMessage = '搜索中'
       }
     },
     onSearch(event) {
@@ -746,6 +756,19 @@ function createStreamHandlers(session: ChatSession, turn: ChatTurn): ChatStreamH
             : event.status === 'failed'
               ? 'failed'
               : 'done'
+        model.searchSource = event.source || 'native'
+        model.searchMessage =
+          model.searchStatus === 'searching'
+            ? model.searchSource === 'fallback'
+              ? '后备搜索'
+              : '搜索中'
+            : model.searchStatus === 'failed'
+              ? model.searchSource === 'fallback'
+                ? '后备失败'
+                : '未搜到'
+              : model.searchSource === 'fallback'
+                ? '后备已补'
+                : '已联网'
       }
     },
     onDelta(event) {
@@ -1303,6 +1326,39 @@ function statusText(model: Model) {
   if (model.status === 'stopped') return '已停止'
   return '等待提问'
 }
+
+function searchStatusText(model: Model) {
+  return model.searchMessage || (
+    model.searchStatus === 'searching'
+      ? '搜索中'
+      : model.searchStatus === 'failed'
+        ? '未搜到'
+        : model.searchStatus === 'done'
+          ? '已联网'
+          : ''
+  )
+}
+
+function searchStatusTitle(model: Model) {
+  if (model.searchStatus === 'searching') {
+    return model.searchSource === 'fallback'
+      ? '原生联网未取得结果，正在使用 DeepSeek 后备搜索'
+      : '正在使用该 AI 自己的联网搜索'
+  }
+  if (model.searchStatus === 'failed') {
+    return model.searchSource === 'fallback'
+      ? 'DeepSeek 后备搜索未取得资料'
+      : '该 AI 原生联网未取得有效资料'
+  }
+  if (model.searchStatus === 'done') {
+    return model.searchSource === 'fallback'
+      ? '已取得仅提供给该 AI 的 DeepSeek 后备搜索资料'
+      : model.searchSource === 'native'
+        ? '该 AI 已通过自己的联网能力取得资料'
+        : '已完成联网搜索'
+  }
+  return ''
+}
 </script>
 
 <template>
@@ -1461,10 +1517,14 @@ function statusText(model: Model) {
                   </span>
                   <span
                     v-if="m.searchStatus !== 'idle'"
-                    :class="['web-status', m.searchStatus]"
-                    :title="m.searchStatus === 'searching' ? '正在联网搜索' : m.searchStatus === 'done' ? '已完成联网搜索' : '联网搜索失败'"
+                    :class="[
+                      'web-status',
+                      m.searchStatus,
+                      m.searchSource ? `source-${m.searchSource}` : ''
+                    ]"
+                    :title="searchStatusTitle(m)"
                   >
-                    <i class="web-dot" />网
+                    <i class="web-dot" />网 {{ searchStatusText(m) }}
                   </span>
                   <span class="spacer" />
                   <span v-if="m.status === 'completed'">
@@ -2127,6 +2187,15 @@ function statusText(model: Model) {
 
 .web-status.failed .web-dot {
   background: #d14a4a;
+}
+
+.web-status.source-fallback {
+  color: #2f6bff;
+}
+
+.web-status.source-fallback.searching .web-dot,
+.web-status.source-fallback.done .web-dot {
+  background: #2f6bff;
 }
 
 .model-placeholder {

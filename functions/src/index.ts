@@ -1173,22 +1173,50 @@ async function callOpenAIResponsesWithWebSearch(
   let inputTokens = 0;
   let outputTokens = 0;
   let nativeSearchDetected = false;
+  let nativeSearchCompleted = false;
+  let nativeSearchResultCount: number | null = null;
   await readUpstreamSse(response.body, async (eventName, data) => {
     if (data === "[DONE]") return;
     const parsed = JSON.parse(data);
     const eventType = String(parsed.type || eventName || "");
+    const searchItem =
+      parsed.item?.type === "web_search_call"
+        ? parsed.item
+        : parsed.output_item?.type === "web_search_call"
+          ? parsed.output_item
+          : null;
     if (
-      eventType.startsWith("response.web_search_call.") ||
-      parsed.item?.type === "web_search_call" ||
-      parsed.output_item?.type === "web_search_call"
+      eventType === "response.web_search_call.failed" ||
+      searchItem?.status === "failed"
     ) {
-      if (!nativeSearchDetected) {
-        nativeSearchDetected = true;
-        await onSearchAccepted();
+      throw new Error("NATIVE_SEARCH_FAILED");
+    }
+    const searchCompleted =
+      eventType === "response.web_search_call.completed" ||
+      Boolean(searchItem && (!searchItem.status || searchItem.status === "completed"));
+    if (searchCompleted) {
+      nativeSearchCompleted = true;
+      const action = searchItem?.action || parsed.action;
+      const possibleResults = [
+        action?.sources,
+        action?.results,
+        searchItem?.sources,
+        searchItem?.results
+      ];
+      const explicitResults = possibleResults.find((value) => Array.isArray(value));
+      if (Array.isArray(explicitResults)) {
+        nativeSearchResultCount = explicitResults.length;
       }
     }
+    const hasNativeResults =
+      nativeSearchCompleted &&
+      (nativeSearchResultCount === null || nativeSearchResultCount > 0);
+    if (hasNativeResults && !nativeSearchDetected) {
+      nativeSearchDetected = true;
+      await onSearchAccepted();
+    }
     if (eventType === "response.output_text.delta") {
-      if (!nativeSearchDetected) throw new Error("NATIVE_SEARCH_NOT_USED");
+      if (!hasNativeResults) throw new Error("NATIVE_SEARCH_NOT_USED");
       const delta = String(parsed.delta || "");
       if (delta) {
         content += delta;
@@ -1203,6 +1231,7 @@ async function callOpenAIResponsesWithWebSearch(
       throw new Error(eventType === "response.failed" ? "RESPONSE_FAILED" : "RESPONSE_INCOMPLETE");
     }
   });
+  if (!nativeSearchDetected) throw new Error("NATIVE_SEARCH_NOT_USED");
   return { content, inputTokens, outputTokens };
 }
 
@@ -1274,13 +1303,19 @@ async function callAnthropic(
     }
     if (
       parsed.type === "content_block_start" &&
-      ["server_tool_use", "web_search_tool_result"].includes(
-        String(parsed.content_block?.type || "")
-      ) &&
-      !nativeSearchDetected
+      parsed.content_block?.type === "web_search_tool_result"
     ) {
-      nativeSearchDetected = true;
-      await onSearchAccepted();
+      const searchResults = Array.isArray(parsed.content_block.content)
+        ? parsed.content_block.content
+        : [];
+      const searchFailed = searchResults.some((item: { type?: string }) =>
+        String(item.type || "").includes("error")
+      );
+      if (searchFailed) throw new Error("NATIVE_SEARCH_FAILED");
+      if (searchResults.length && !nativeSearchDetected) {
+        nativeSearchDetected = true;
+        await onSearchAccepted();
+      }
     }
     if (parsed.type === "content_block_delta" && parsed.delta?.type === "text_delta") {
       if (webSearchEnabled && !nativeSearchDetected) {
@@ -1293,6 +1328,9 @@ async function callAnthropic(
       }
     }
   });
+  if (webSearchEnabled && !nativeSearchDetected) {
+    throw new Error("NATIVE_SEARCH_NOT_USED");
+  }
   return { content, inputTokens, outputTokens };
 }
 
@@ -1563,6 +1601,7 @@ function streamAssistantTargets(
           const applyDeepseekFallbackSearch = async (reason: string) => {
             await send("search", {
               status: "searching",
+              source: "fallback",
               providerKey: target.providerKey,
               modelId: target.modelId,
               message: `${target.providerName} ${reason}，正在改用 DeepSeek 联网后备搜索`
@@ -1576,6 +1615,7 @@ function streamAssistantTargets(
                 searchContext = buildSearchContext(fallbackResults, timeAnchor);
                 await send("search", {
                   status: "done",
+                  source: "fallback",
                   providerKey: target.providerKey,
                   modelId: target.modelId,
                   count: fallbackResults.length,
@@ -1584,6 +1624,7 @@ function streamAssistantTargets(
               } else {
                 await send("search", {
                   status: "failed",
+                  source: "fallback",
                   providerKey: target.providerKey,
                   modelId: target.modelId,
                   count: 0,
@@ -1593,6 +1634,7 @@ function streamAssistantTargets(
             } catch (error) {
               await send("search", {
                 status: "failed",
+                source: "fallback",
                 providerKey: target.providerKey,
                 modelId: target.modelId,
                 count: 0,
@@ -1600,10 +1642,21 @@ function streamAssistantTargets(
               });
             }
           };
+          const markNativeSearchFailed = async () => {
+            await send("search", {
+              status: "failed",
+              source: "native",
+              providerKey: target.providerKey,
+              modelId: target.modelId,
+              count: 0,
+              message: `${target.providerName} 原生联网未取得有效资料，准备启用后备搜索`
+            });
+          };
 
           if (target.providerKey === "deepseek" || target.providerKey === "kimi") {
             await send("search", {
               status: "searching",
+              source: "native",
               providerKey: target.providerKey,
               modelId: target.modelId,
               message: `正在使用 ${target.providerName} 自己的联网搜索`
@@ -1620,6 +1673,7 @@ function streamAssistantTargets(
                 searchContext = buildSearchContext(providerResults, timeAnchor);
                 await send("search", {
                   status: "done",
+                  source: "native",
                   providerKey: target.providerKey,
                   modelId: target.modelId,
                   count: providerResults.length,
@@ -1628,6 +1682,7 @@ function streamAssistantTargets(
               } else {
                 await send("search", {
                   status: "failed",
+                  source: "native",
                   providerKey: target.providerKey,
                   modelId: target.modelId,
                   count: 0,
@@ -1637,6 +1692,7 @@ function streamAssistantTargets(
             } catch (error) {
               await send("search", {
                 status: "failed",
+                source: "native",
                 providerKey: target.providerKey,
                 modelId: target.modelId,
                 count: 0,
@@ -1649,6 +1705,7 @@ function streamAssistantTargets(
           } else {
             await send("search", {
               status: "searching",
+              source: "native",
               providerKey: target.providerKey,
               modelId: target.modelId,
               message: `正在启用 ${target.providerName} 原生联网`
@@ -1694,6 +1751,7 @@ function streamAssistantTargets(
                   nativeSearchAccepted = true;
                   await send("search", {
                     status: "done",
+                    source: "native",
                     providerKey: target.providerKey,
                     modelId: target.modelId,
                     message: `${target.providerName} 原生联网已触发`
@@ -1702,6 +1760,7 @@ function streamAssistantTargets(
               );
             } catch (error) {
               if (nativeSearchAccepted && content) throw error;
+              await markNativeSearchFailed();
               await applyDeepseekFallbackSearch("原生联网未实际触发");
               result = await callAnthropic(
                 target,
@@ -1737,6 +1796,7 @@ function streamAssistantTargets(
                   nativeSearchAccepted = true;
                   await send("search", {
                     status: "done",
+                    source: "native",
                     providerKey: target.providerKey,
                     modelId: target.modelId,
                     message: `${target.providerName} 原生联网已触发`
@@ -1745,6 +1805,7 @@ function streamAssistantTargets(
               );
             } catch (error) {
               if (nativeSearchAccepted && content) throw error;
+              await markNativeSearchFailed();
               await applyDeepseekFallbackSearch("原生联网未实际触发");
               result = await callOpenAICompatible(
                 target,
