@@ -147,7 +147,20 @@ function updateModelTemperature(p: Provider, modelId: string, value: number) {
   ensureModelOption(p, modelId).temperature = Number(value)
 }
 
-async function saveModelTemperature(p: Provider, modelId: string) {
+const temperatureSaveTimers = new Map<string, number>()
+
+function saveModelTemperature(p: Provider, modelId: string) {
+  const key = `${p.key}:${modelId}`
+  const existing = temperatureSaveTimers.get(key)
+  if (existing) window.clearTimeout(existing)
+  const timer = window.setTimeout(() => {
+    temperatureSaveTimers.delete(key)
+    void persistModelTemperature(p, modelId)
+  }, 350)
+  temperatureSaveTimers.set(key, timer)
+}
+
+async function persistModelTemperature(p: Provider, modelId: string) {
   const temperature = ensureModelOption(p, modelId).temperature
   try {
     await api.post(`/providers/${p.key}/model-options`, {
