@@ -733,7 +733,12 @@ function createStreamHandlers(session: ChatSession, turn: ChatTurn): ChatStreamH
       }
     },
     onSearch(event) {
-      for (const model of turn.models) {
+      const matchingModels = turn.models.filter(
+        (model) =>
+          (!event.providerKey || model.providerKey === event.providerKey) &&
+          (!event.modelId || model.model === event.modelId)
+      )
+      for (const model of matchingModels.length ? matchingModels : turn.models) {
         model.searchStatus =
           event.status === 'searching'
             ? 'searching'

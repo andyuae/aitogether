@@ -199,11 +199,6 @@ interface CurrentTimeAnchor {
   display: string;
 }
 
-interface WebSearchBatch {
-  results: WebSearchResult[];
-  queries: string[];
-}
-
 class ChatRequestError extends Error {
   constructor(
     public status: number,
@@ -754,65 +749,79 @@ function dedupeSearchResults(results: WebSearchResult[]) {
   return [...unique.values()];
 }
 
-async function searchWeb(
-  query: string,
-  originalQuestion: string,
-  anchor: CurrentTimeAnchor
-) {
-  const apiKey = await getDeepseekApiKey();
-  const normalizedQuery =
-    [...query.trim().replace(/\s+/g, " ")].slice(0, 128).join("") ||
-    `${anchor.year}年${anchor.month}月最新信息`;
-  const normalizedOriginal =
-    [...originalQuestion.trim().replace(/\s+/g, " ")].slice(0, 128).join("") ||
-    normalizedQuery;
-  const response = await fetch("https://api.deepseek.com/v1/tools/search", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
-      query: normalizedQuery,
-      ori_question: `当前北京时间是 ${anchor.display}。${normalizedOriginal}`,
-      count: 8,
-      need_content: false
-    }),
-    signal: AbortSignal.timeout(30_000)
-  });
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw new Error(`HTTP ${response.status}`);
-  }
-  const data = (await response.json()) as { results?: WebSearchResult[] };
-  return Array.isArray(data.results) ? data.results.slice(0, 8) : [];
-}
-
-async function searchLatestWeb(
+async function searchWithProvider(
+  target: ChatParticipant,
   question: string,
   anchor: CurrentTimeAnchor
-): Promise<WebSearchBatch> {
-  const normalized = question.trim().replace(/\s+/g, " ").slice(0, 120);
-  const queries = [
-    `${anchor.year}年${anchor.month}月 最新资料 ${normalized} 官方来源`,
-    `${normalized} ${anchor.year} 最新消息 最近更新`
-  ];
-  const results: WebSearchResult[] = [];
-  let lastError: unknown = null;
-  for (let index = 0; index < queries.length; index += 1) {
-    try {
-      results.push(...(await searchWeb(queries[index]!, question, anchor)));
-    } catch (error) {
-      lastError = error;
+) {
+  const normalizedQuestion =
+    [...question.trim().replace(/\s+/g, " ")].slice(0, 128).join("") ||
+    `${anchor.year}年${anchor.month}月最新信息`;
+  if (target.providerKey === "kimi") {
+    const response = await fetch(`${target.baseUrl.replace(/\/$/, "")}/tools/search_pro`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${target.apiKey}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        text_query: `${anchor.year}年${anchor.month}月 最新资料 ${normalizedQuestion}`,
+        limit: 8,
+        timeout_seconds: 30
+      }),
+      signal: AbortSignal.timeout(45_000)
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(`HTTP ${response.status}`);
     }
-    if (results.length >= 3) break;
-    if (index < queries.length - 1) {
-      await new Promise((resolve) => setTimeout(resolve, 350));
-    }
+    const data = (await response.json()) as {
+      search_results?: Array<WebSearchResult & {
+        chunks?: Array<{ text?: string; score?: number }>;
+      }>;
+    };
+    return sortSearchResults(
+      dedupeSearchResults(
+        (data.search_results || []).map((item) => ({
+          ...item,
+          summary: item.chunks
+            ?.map((chunk) => chunk.text || "")
+            .filter(Boolean)
+            .join("\n")
+            .slice(0, 900) || item.snippet
+        }))
+      ),
+      anchor
+    ).slice(0, 8);
   }
-  const merged = sortSearchResults(dedupeSearchResults(results), anchor).slice(0, 10);
-  if (!merged.length && lastError) throw lastError;
-  return { results: merged, queries };
+
+  if (target.providerKey === "deepseek") {
+    const response = await fetch(`${target.baseUrl.replace(/\/$/, "")}/tools/search`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${target.apiKey}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        query: `${anchor.year}年${anchor.month}月 最新资料 ${normalizedQuestion}`.slice(0, 128),
+        ori_question: normalizedQuestion,
+        count: 8,
+        need_content: false
+      }),
+      signal: AbortSignal.timeout(30_000)
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(`HTTP ${response.status}`);
+    }
+    const data = (await response.json()) as { results?: WebSearchResult[] };
+    return sortSearchResults(
+      dedupeSearchResults(Array.isArray(data.results) ? data.results : []),
+      anchor
+    ).slice(0, 8);
+  }
+
+  throw new Error("PROVIDER_SEARCH_NOT_APPLICABLE");
 }
 
 function buildSearchContext(results: WebSearchResult[], anchor: CurrentTimeAnchor) {
@@ -1090,12 +1099,80 @@ async function callOpenAICompatible(
   return { content, inputTokens, outputTokens };
 }
 
+async function callOpenAIResponsesWithWebSearch(
+  target: ChatParticipant,
+  messages: ChatMessage[],
+  instructions: string,
+  signal: AbortSignal,
+  onDelta: (text: string) => Promise<void>,
+  onSearchAccepted: () => Promise<void>
+) {
+  const responseInput = messages.map((message) => ({
+    role: message.role,
+    content:
+      typeof message.content === "string"
+        ? message.content
+        : message.content.map((part) =>
+            part.type === "text"
+              ? { type: "input_text", text: part.text }
+              : { type: "input_image", image_url: part.image_url.url }
+          )
+  }));
+  const response = await fetch(`${target.baseUrl.replace(/\/$/, "")}/responses`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${target.apiKey}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      model: target.modelId,
+      input: responseInput,
+      instructions,
+      stream: true,
+      tools: [{ type: "web_search" }],
+      tool_choice: "auto",
+      ...modelParameterOptions(target)
+    }),
+    signal
+  });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`HTTP ${response.status}`);
+  }
+  await onSearchAccepted();
+
+  let content = "";
+  let inputTokens = 0;
+  let outputTokens = 0;
+  await readUpstreamSse(response.body, async (eventName, data) => {
+    if (data === "[DONE]") return;
+    const parsed = JSON.parse(data);
+    const eventType = String(parsed.type || eventName || "");
+    if (eventType === "response.output_text.delta") {
+      const delta = String(parsed.delta || "");
+      if (delta) {
+        content += delta;
+        await onDelta(delta);
+      }
+    }
+    if (eventType === "response.completed") {
+      inputTokens = Number(parsed.response?.usage?.input_tokens || inputTokens);
+      outputTokens = Number(parsed.response?.usage?.output_tokens || outputTokens);
+    }
+    if (eventType === "response.failed" || eventType === "response.incomplete") {
+      throw new Error(eventType === "response.failed" ? "RESPONSE_FAILED" : "RESPONSE_INCOMPLETE");
+    }
+  });
+  return { content, inputTokens, outputTokens };
+}
+
 async function callAnthropic(
   target: ChatParticipant,
   messages: ChatMessage[],
   searchContext: string,
   signal: AbortSignal,
-  onDelta: (text: string) => Promise<void>
+  onDelta: (text: string) => Promise<void>,
+  onSearchAccepted: () => Promise<void>
 ) {
   const anthropicMessages = messages.map((message) => {
     if (typeof message.content === "string") return message;
@@ -1126,11 +1203,13 @@ async function callAnthropic(
       stream: true,
       ...modelParameterOptions(target),
       system: searchContext,
+      tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 5 }],
       messages: anthropicMessages
     }),
     signal
   });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  await onSearchAccepted();
 
   let content = "";
   let inputTokens = 0;
@@ -1382,10 +1461,6 @@ function streamAssistantTargets(
       return imageDescriptionPromise;
     };
     const timeAnchor = currentTimeAnchor();
-    await send("search", {
-      status: "searching",
-      message: `正在准备最新资料（${timeAnchor.display}）`
-    });
 
     const previousQuestions = history
       .filter((row) => row.role === "user" && row.turn_id !== turnId)
@@ -1403,25 +1478,7 @@ function streamAssistantTargets(
         // 图片识别失败时仍用原始问题执行强制联网检索。
       }
     }
-
-    let searchBatch: WebSearchBatch = { results: [], queries: [] };
-    let searchError: string | null = null;
-    try {
-      searchBatch = await searchLatestWeb(searchQuestion, timeAnchor);
-    } catch (error) {
-      searchError = searchFailureMessage(error);
-    }
-
-    const searchSucceeded = !searchError && searchBatch.results.length > 0;
-    await send("search", {
-      status: searchSucceeded ? "done" : "failed",
-      count: searchBatch.results.length,
-      time: timeAnchor.display,
-      message: searchSucceeded
-        ? `已于 ${timeAnchor.display} 联网检索 ${searchBatch.results.length} 条资料`
-        : `本次联网检索未成功${searchError ? `（${searchError}）` : ""}，继续正常回答`
-    });
-    const searchContext = buildSearchContext(searchBatch.results, timeAnchor);
+    const baseInstructions = buildSearchContext([], timeAnchor);
 
     await Promise.all(
       targets.map(async (target) => {
@@ -1432,6 +1489,56 @@ function streamAssistantTargets(
         let inputTokens = 0;
         let outputTokens = 0;
         try {
+          let searchContext = baseInstructions;
+          if (target.providerKey === "deepseek" || target.providerKey === "kimi") {
+            await send("search", {
+              status: "searching",
+              providerKey: target.providerKey,
+              modelId: target.modelId,
+              message: `正在使用 ${target.providerName} 自己的联网搜索`
+            });
+            try {
+              const providerResults = await searchWithProvider(
+                target,
+                searchQuestion,
+                timeAnchor
+              );
+              if (providerResults.length) {
+                searchContext = buildSearchContext(providerResults, timeAnchor);
+                await send("search", {
+                  status: "done",
+                  providerKey: target.providerKey,
+                  modelId: target.modelId,
+                  count: providerResults.length,
+                  message: `${target.providerName} 已取得 ${providerResults.length} 条联网资料`
+                });
+              } else {
+                await send("search", {
+                  status: "failed",
+                  providerKey: target.providerKey,
+                  modelId: target.modelId,
+                  count: 0,
+                  message: `${target.providerName} 未取得有效联网资料，继续回答`
+                });
+              }
+            } catch (error) {
+              await send("search", {
+                status: "failed",
+                providerKey: target.providerKey,
+                modelId: target.modelId,
+                count: 0,
+                message: `${target.providerName} 联网未成功（${searchFailureMessage(error)}），继续回答`
+              });
+            }
+          } else {
+            await send("search", {
+              status: "searching",
+              providerKey: target.providerKey,
+              modelId: target.modelId,
+              message: `正在启用 ${target.providerName} 原生联网`
+            });
+          }
+
           let messages = messagesForParticipant(history, target);
           if (images.length) {
             if (target.supportsVision) {
@@ -1456,22 +1563,51 @@ function streamAssistantTargets(
               text: delta
             });
           };
-          const result =
-            target.protocol === "anthropic"
-              ? await callAnthropic(
-                  target,
-                  messages,
-                  searchContext,
-                  controller.signal,
-                  onDelta
-                )
-              : await callOpenAICompatible(
-                  target,
-                  messages,
-                  searchContext,
-                  controller.signal,
-                  onDelta
-                );
+          let result;
+          if (target.protocol === "anthropic") {
+            result = await callAnthropic(
+              target,
+              messages,
+              searchContext,
+              controller.signal,
+              onDelta,
+              async () => {
+                await send("search", {
+                  status: "done",
+                  providerKey: target.providerKey,
+                  modelId: target.modelId,
+                  message: `${target.providerName} 原生联网已开启`
+                });
+              }
+            );
+          } else if (
+            target.providerKey === "deepseek" ||
+            target.providerKey === "kimi"
+          ) {
+            result = await callOpenAICompatible(
+              target,
+              messages,
+              searchContext,
+              controller.signal,
+              onDelta
+            );
+          } else {
+            result = await callOpenAIResponsesWithWebSearch(
+              target,
+              messages,
+              searchContext,
+              controller.signal,
+              onDelta,
+              async () => {
+                await send("search", {
+                  status: "done",
+                  providerKey: target.providerKey,
+                  modelId: target.modelId,
+                  message: `${target.providerName} 原生联网已开启`
+                });
+              }
+            );
+          }
           if (!result.content.trim()) throw new Error("AI_EMPTY_RESPONSE");
           content = result.content || content;
           inputTokens =

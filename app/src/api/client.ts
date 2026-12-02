@@ -209,6 +209,8 @@ export interface ChatStreamHandlers {
     status: 'searching' | 'done' | 'failed'
     count?: number
     message?: string
+    providerKey?: string
+    modelId?: string
   }) => void
   onDelta?: (event: {
     messageId: string
