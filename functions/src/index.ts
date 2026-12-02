@@ -796,32 +796,61 @@ async function searchWithProvider(
   }
 
   if (target.providerKey === "deepseek") {
-    const response = await fetch(`${target.baseUrl.replace(/\/$/, "")}/tools/search`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${target.apiKey}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        query: `${anchor.year}年${anchor.month}月 最新资料 ${normalizedQuestion}`.slice(0, 128),
-        ori_question: normalizedQuestion,
-        count: 8,
-        need_content: false
-      }),
-      signal: AbortSignal.timeout(30_000)
-    });
-    if (!response.ok) {
-      await response.body?.cancel();
-      throw new Error(`HTTP ${response.status}`);
-    }
-    const data = (await response.json()) as { results?: WebSearchResult[] };
-    return sortSearchResults(
-      dedupeSearchResults(Array.isArray(data.results) ? data.results : []),
+    return searchWithDeepseekKey(
+      target.apiKey,
+      target.baseUrl,
+      question,
       anchor
-    ).slice(0, 8);
+    );
   }
 
   throw new Error("PROVIDER_SEARCH_NOT_APPLICABLE");
+}
+
+async function searchWithDeepseekKey(
+  apiKey: string,
+  baseUrl: string,
+  question: string,
+  anchor: CurrentTimeAnchor
+) {
+  const normalizedQuestion =
+    [...question.trim().replace(/\s+/g, " ")].slice(0, 128).join("") ||
+    `${anchor.year}年${anchor.month}月最新信息`;
+  const response = await fetch(`${baseUrl.replace(/\/$/, "")}/tools/search`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      query: `${anchor.year}年${anchor.month}月 最新资料 ${normalizedQuestion}`.slice(0, 128),
+      ori_question: normalizedQuestion,
+      count: 8,
+      need_content: false
+    }),
+    signal: AbortSignal.timeout(30_000)
+  });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`HTTP ${response.status}`);
+  }
+  const data = (await response.json()) as { results?: WebSearchResult[] };
+  return sortSearchResults(
+    dedupeSearchResults(Array.isArray(data.results) ? data.results : []),
+    anchor
+  ).slice(0, 8);
+}
+
+async function searchWithDeepseekFallback(
+  question: string,
+  anchor: CurrentTimeAnchor
+) {
+  return searchWithDeepseekKey(
+    await getDeepseekApiKey(),
+    "https://api.deepseek.com/v1",
+    question,
+    anchor
+  );
 }
 
 function buildSearchContext(results: WebSearchResult[], anchor: CurrentTimeAnchor) {
@@ -1105,8 +1134,7 @@ async function callOpenAIResponsesWithWebSearch(
   instructions: string,
   signal: AbortSignal,
   onDelta: (text: string) => Promise<void>,
-  onSearchAccepted: () => Promise<void>,
-  onSearchFailed: (error: unknown) => Promise<void>
+  onSearchAccepted: () => Promise<void>
 ) {
   const responseInput = messages.map((message) => ({
     role: message.role,
@@ -1119,66 +1147,62 @@ async function callOpenAIResponsesWithWebSearch(
               : { type: "input_image", image_url: part.image_url.url }
           )
   }));
-  let response: Response;
-  try {
-    response = await fetch(`${target.baseUrl.replace(/\/$/, "")}/responses`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${target.apiKey}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        model: target.modelId,
-        input: responseInput,
-        instructions,
-        stream: true,
-        tools: [{ type: "web_search" }],
-        tool_choice: "auto",
-        ...modelParameterOptions(target)
-      }),
-      signal
-    });
-  } catch (error) {
-    await onSearchFailed(error);
-    return callOpenAICompatible(target, messages, instructions, signal, onDelta);
-  }
+  const response = await fetch(`${target.baseUrl.replace(/\/$/, "")}/responses`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${target.apiKey}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      model: target.modelId,
+      input: responseInput,
+      instructions,
+      stream: true,
+      tools: [{ type: "web_search" }],
+      tool_choice: "auto",
+      ...modelParameterOptions(target)
+    }),
+    signal
+  });
   if (!response.ok) {
     await response.body?.cancel();
-    await onSearchFailed(new Error(`HTTP ${response.status}`));
-    return callOpenAICompatible(target, messages, instructions, signal, onDelta);
+    throw new Error(`HTTP ${response.status}`);
   }
-  await onSearchAccepted();
 
   let content = "";
   let inputTokens = 0;
   let outputTokens = 0;
-  try {
-    await readUpstreamSse(response.body, async (eventName, data) => {
-      if (data === "[DONE]") return;
-      const parsed = JSON.parse(data);
-      const eventType = String(parsed.type || eventName || "");
-      if (eventType === "response.output_text.delta") {
-        const delta = String(parsed.delta || "");
-        if (delta) {
-          content += delta;
-          await onDelta(delta);
-        }
+  let nativeSearchDetected = false;
+  await readUpstreamSse(response.body, async (eventName, data) => {
+    if (data === "[DONE]") return;
+    const parsed = JSON.parse(data);
+    const eventType = String(parsed.type || eventName || "");
+    if (
+      eventType.startsWith("response.web_search_call.") ||
+      parsed.item?.type === "web_search_call" ||
+      parsed.output_item?.type === "web_search_call"
+    ) {
+      if (!nativeSearchDetected) {
+        nativeSearchDetected = true;
+        await onSearchAccepted();
       }
-      if (eventType === "response.completed") {
-        inputTokens = Number(parsed.response?.usage?.input_tokens || inputTokens);
-        outputTokens = Number(parsed.response?.usage?.output_tokens || outputTokens);
-      }
-      if (eventType === "response.failed" || eventType === "response.incomplete") {
-        throw new Error(eventType === "response.failed" ? "RESPONSE_FAILED" : "RESPONSE_INCOMPLETE");
-      }
-    });
-  } catch (error) {
-    if (!content) {
-      await onSearchFailed(error);
-      return callOpenAICompatible(target, messages, instructions, signal, onDelta);
     }
-    throw error;
-  }
+    if (eventType === "response.output_text.delta") {
+      if (!nativeSearchDetected) throw new Error("NATIVE_SEARCH_NOT_USED");
+      const delta = String(parsed.delta || "");
+      if (delta) {
+        content += delta;
+        await onDelta(delta);
+      }
+    }
+    if (eventType === "response.completed") {
+      inputTokens = Number(parsed.response?.usage?.input_tokens || inputTokens);
+      outputTokens = Number(parsed.response?.usage?.output_tokens || outputTokens);
+    }
+    if (eventType === "response.failed" || eventType === "response.incomplete") {
+      throw new Error(eventType === "response.failed" ? "RESPONSE_FAILED" : "RESPONSE_INCOMPLETE");
+    }
+  });
   return { content, inputTokens, outputTokens };
 }
 
@@ -1188,8 +1212,8 @@ async function callAnthropic(
   searchContext: string,
   signal: AbortSignal,
   onDelta: (text: string) => Promise<void>,
-  onSearchAccepted: () => Promise<void>,
-  onSearchFailed: (error: unknown) => Promise<void>
+  webSearchEnabled: boolean,
+  onSearchAccepted: () => Promise<void>
 ) {
   const anthropicMessages = messages.map((message) => {
     if (typeof message.content === "string") return message;
@@ -1220,32 +1244,25 @@ async function callAnthropic(
     system: searchContext,
     messages: anthropicMessages
   };
-  let response = await fetch(`${target.baseUrl.replace(/\/$/, "")}/messages`, {
+  const response = await fetch(`${target.baseUrl.replace(/\/$/, "")}/messages`, {
     method: "POST",
     headers,
-    body: JSON.stringify({
-      ...requestBody,
-      tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 5 }]
-    }),
+    body: JSON.stringify(
+      webSearchEnabled
+        ? {
+            ...requestBody,
+            tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 5 }]
+          }
+        : requestBody
+    ),
     signal
   });
-  if (!response.ok) {
-    const searchError = new Error(`HTTP ${response.status}`);
-    await response.body?.cancel();
-    await onSearchFailed(searchError);
-    response = await fetch(`${target.baseUrl.replace(/\/$/, "")}/messages`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(requestBody),
-      signal
-    });
-  }
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  await onSearchAccepted();
 
   let content = "";
   let inputTokens = 0;
   let outputTokens = 0;
+  let nativeSearchDetected = false;
   await readUpstreamSse(response.body, async (_eventName, data) => {
     const parsed = JSON.parse(data);
     if (parsed.type === "message_start") {
@@ -1255,7 +1272,20 @@ async function callAnthropic(
     if (parsed.type === "message_delta") {
       outputTokens = Number(parsed.usage?.output_tokens || outputTokens);
     }
+    if (
+      parsed.type === "content_block_start" &&
+      ["server_tool_use", "web_search_tool_result"].includes(
+        String(parsed.content_block?.type || "")
+      ) &&
+      !nativeSearchDetected
+    ) {
+      nativeSearchDetected = true;
+      await onSearchAccepted();
+    }
     if (parsed.type === "content_block_delta" && parsed.delta?.type === "text_delta") {
+      if (webSearchEnabled && !nativeSearchDetected) {
+        throw new Error("NATIVE_SEARCH_NOT_USED");
+      }
       const delta = String(parsed.delta.text || "");
       if (delta) {
         content += delta;
@@ -1522,6 +1552,47 @@ function streamAssistantTargets(
         let outputTokens = 0;
         try {
           let searchContext = baseInstructions;
+          const applyDeepseekFallbackSearch = async (reason: string) => {
+            await send("search", {
+              status: "searching",
+              providerKey: target.providerKey,
+              modelId: target.modelId,
+              message: `${target.providerName} ${reason}，正在改用 DeepSeek 联网后备搜索`
+            });
+            try {
+              const fallbackResults = await searchWithDeepseekFallback(
+                searchQuestion,
+                timeAnchor
+              );
+              if (fallbackResults.length) {
+                searchContext = buildSearchContext(fallbackResults, timeAnchor);
+                await send("search", {
+                  status: "done",
+                  providerKey: target.providerKey,
+                  modelId: target.modelId,
+                  count: fallbackResults.length,
+                  message: `${target.providerName} 已通过 DeepSeek 后备搜索取得 ${fallbackResults.length} 条资料`
+                });
+              } else {
+                await send("search", {
+                  status: "failed",
+                  providerKey: target.providerKey,
+                  modelId: target.modelId,
+                  count: 0,
+                  message: `${target.providerName} 后备搜索未取得资料，继续回答`
+                });
+              }
+            } catch (error) {
+              await send("search", {
+                status: "failed",
+                providerKey: target.providerKey,
+                modelId: target.modelId,
+                count: 0,
+                message: `${target.providerName} 后备搜索未成功（${searchFailureMessage(error, "DeepSeek")}），继续回答`
+              });
+            }
+          };
+
           if (target.providerKey === "deepseek" || target.providerKey === "kimi") {
             await send("search", {
               status: "searching",
@@ -1529,6 +1600,7 @@ function streamAssistantTargets(
               modelId: target.modelId,
               message: `正在使用 ${target.providerName} 自己的联网搜索`
             });
+            let providerSearchReady = false;
             try {
               const providerResults = await searchWithProvider(
                 target,
@@ -1536,6 +1608,7 @@ function streamAssistantTargets(
                 timeAnchor
               );
               if (providerResults.length) {
+                providerSearchReady = true;
                 searchContext = buildSearchContext(providerResults, timeAnchor);
                 await send("search", {
                   status: "done",
@@ -1561,6 +1634,9 @@ function streamAssistantTargets(
                 count: 0,
                 message: `${target.providerName} 联网未成功（${searchFailureMessage(error, target.providerName)}），继续回答`
               });
+            }
+            if (!providerSearchReady) {
+              await applyDeepseekFallbackSearch("原生联网未取得有效资料");
             }
           } else {
             await send("search", {
@@ -1597,30 +1673,38 @@ function streamAssistantTargets(
           };
           let result;
           if (target.protocol === "anthropic") {
-            result = await callAnthropic(
-              target,
-              messages,
-              searchContext,
-              controller.signal,
-              onDelta,
-              async () => {
-                await send("search", {
-                  status: "done",
-                  providerKey: target.providerKey,
-                  modelId: target.modelId,
-                  message: `${target.providerName} 原生联网已开启`
-                });
-              },
-              async (error) => {
-                await send("search", {
-                  status: "failed",
-                  providerKey: target.providerKey,
-                  modelId: target.modelId,
-                  count: 0,
-                  message: `${target.providerName} 原生联网未成功（${searchFailureMessage(error, target.providerName)}），继续回答`
-                });
-              }
-            );
+            let nativeSearchAccepted = false;
+            try {
+              result = await callAnthropic(
+                target,
+                messages,
+                searchContext,
+                controller.signal,
+                onDelta,
+                true,
+                async () => {
+                  nativeSearchAccepted = true;
+                  await send("search", {
+                    status: "done",
+                    providerKey: target.providerKey,
+                    modelId: target.modelId,
+                    message: `${target.providerName} 原生联网已触发`
+                  });
+                }
+              );
+            } catch (error) {
+              if (nativeSearchAccepted && content) throw error;
+              await applyDeepseekFallbackSearch("原生联网未实际触发");
+              result = await callAnthropic(
+                target,
+                messages,
+                searchContext,
+                controller.signal,
+                onDelta,
+                false,
+                async () => {}
+              );
+            }
           } else if (
             target.providerKey === "deepseek" ||
             target.providerKey === "kimi"
@@ -1633,30 +1717,35 @@ function streamAssistantTargets(
               onDelta
             );
           } else {
-            result = await callOpenAIResponsesWithWebSearch(
-              target,
-              messages,
-              searchContext,
-              controller.signal,
-              onDelta,
-              async () => {
-                await send("search", {
-                  status: "done",
-                  providerKey: target.providerKey,
-                  modelId: target.modelId,
-                  message: `${target.providerName} 原生联网已开启`
-                });
-              },
-              async (error) => {
-                await send("search", {
-                  status: "failed",
-                  providerKey: target.providerKey,
-                  modelId: target.modelId,
-                  count: 0,
-                  message: `${target.providerName} 原生联网未成功（${searchFailureMessage(error, target.providerName)}），继续回答`
-                });
-              }
-            );
+            let nativeSearchAccepted = false;
+            try {
+              result = await callOpenAIResponsesWithWebSearch(
+                target,
+                messages,
+                searchContext,
+                controller.signal,
+                onDelta,
+                async () => {
+                  nativeSearchAccepted = true;
+                  await send("search", {
+                    status: "done",
+                    providerKey: target.providerKey,
+                    modelId: target.modelId,
+                    message: `${target.providerName} 原生联网已触发`
+                  });
+                }
+              );
+            } catch (error) {
+              if (nativeSearchAccepted && content) throw error;
+              await applyDeepseekFallbackSearch("原生联网未实际触发");
+              result = await callOpenAICompatible(
+                target,
+                messages,
+                searchContext,
+                controller.signal,
+                onDelta
+              );
+            }
           }
           if (!result.content.trim()) throw new Error("AI_EMPTY_RESPONSE");
           content = result.content || content;
