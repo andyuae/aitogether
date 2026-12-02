@@ -658,7 +658,65 @@ function scrollPageToLatest(force = false) {
   })
 }
 
+function wheelDelta(event: WheelEvent, element: HTMLElement) {
+  if (event.deltaMode === WheelEvent.DOM_DELTA_LINE) return event.deltaY * 18
+  if (event.deltaMode === WheelEvent.DOM_DELTA_PAGE) return event.deltaY * element.clientHeight
+  return event.deltaY
+}
+
+function handleNestedWheel(event: WheelEvent) {
+  if (event.ctrlKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return
+  const main = chatMain.value
+  const target = event.target
+  if (!main || !(target instanceof Element)) return
+
+  const card = target.closest<HTMLElement>('.ai-card')
+  if (!card) {
+    event.preventDefault()
+    main.scrollTop += wheelDelta(event, main)
+    return
+  }
+
+  const body = card.querySelector<HTMLElement>('.ai-body')
+  if (!body) return
+  event.preventDefault()
+  const maxScroll = Math.max(0, body.scrollHeight - body.clientHeight)
+  body.scrollTop = Math.min(
+    maxScroll,
+    Math.max(0, body.scrollTop + wheelDelta(event, body))
+  )
+}
+
 function createStreamHandlers(session: ChatSession, turn: ChatTurn): ChatStreamHandlers {
+  const bufferedText = new Map<string, string>()
+  const flushTimers = new Map<string, number>()
+  const modelByMessage = new Map<string, Model>()
+
+  const flushModelText = (messageId: string) => {
+    const timer = flushTimers.get(messageId)
+    if (timer) window.clearTimeout(timer)
+    flushTimers.delete(messageId)
+    const text = bufferedText.get(messageId)
+    if (!text) return
+    bufferedText.delete(messageId)
+    const model = modelByMessage.get(messageId) || findModelByMessage(messageId)
+    if (!model) return
+    model.content += text
+    model.status = 'streaming'
+    model.searchStatus = 'done'
+    scrollIfNearBottom(model)
+  }
+
+  const queueModelText = (messageId: string, text: string) => {
+    bufferedText.set(messageId, (bufferedText.get(messageId) || '') + text)
+    if (flushTimers.has(messageId)) return
+    const timer = window.setTimeout(() => {
+      flushTimers.delete(messageId)
+      flushModelText(messageId)
+    }, 100)
+    flushTimers.set(messageId, timer)
+  }
+
   return {
     onStart(event) {
       session.conversationId = event.conversationId
@@ -670,6 +728,7 @@ function createStreamHandlers(session: ChatSession, turn: ChatTurn): ChatStreamH
         )
         if (!model) continue
         model.messageId = assistant.messageId
+        modelByMessage.set(assistant.messageId, model)
         model.status = 'streaming'
         model.searchStatus = 'searching'
       }
@@ -685,14 +744,10 @@ function createStreamHandlers(session: ChatSession, turn: ChatTurn): ChatStreamH
       }
     },
     onDelta(event) {
-      const model = findModelByMessage(event.messageId)
-      if (!model) return
-      model.content += event.text
-      model.status = 'streaming'
-      model.searchStatus = 'done'
-      scrollIfNearBottom(model)
+      queueModelText(event.messageId, event.text)
     },
     onDone(event) {
+      flushModelText(event.messageId)
       const model = findModelByMessage(event.messageId)
       if (!model) return
       model.status = 'completed'
@@ -704,12 +759,14 @@ function createStreamHandlers(session: ChatSession, turn: ChatTurn): ChatStreamH
       scrollIfNearBottom(model)
     },
     onError(event) {
+      flushModelText(event.messageId)
       const model = findModelByMessage(event.messageId)
       if (!model) return
       model.status = event.stopped ? 'stopped' : 'failed'
       model.error = event.message
     },
     onTurnDone() {
+      for (const messageId of [...bufferedText.keys()]) flushModelText(messageId)
       streamControllers.delete(session.key)
       if (session.key === activeSessionKey.value) scrollPageToLatest()
     }
@@ -1212,7 +1269,12 @@ function statusText(model: Model) {
       <div class="avatar">我</div>
     </header>
 
-    <main ref="chatMain" class="chat-main" @scroll.passive="saveScrollPosition">
+    <main
+      ref="chatMain"
+      class="chat-main"
+      @scroll.passive="saveScrollPosition"
+      @wheel="handleNestedWheel"
+    >
       <div class="conversation">
         <div v-if="modelsLoading" class="chat-empty">正在加载可用的 AI…</div>
         <el-empty
@@ -1784,6 +1846,7 @@ function statusText(model: Model) {
   overflow: hidden;
   height: clamp(420px, calc(100vh - 230px), 720px);
   min-height: 420px;
+  contain: layout paint;
 }
 
 .ai-head {
