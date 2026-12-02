@@ -2700,10 +2700,36 @@ function searchStatusTitle(model: Model) {
   font-size: 12px;
 }
 
+:deep(.md .md-table-wrap) {
+  width: 100%;
+  margin: 10px 0;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #fff;
+}
+
+:deep(.md .md-table-wrap:focus-visible) {
+  outline: 2px solid rgba(85, 182, 133, 0.4);
+  outline-offset: 2px;
+}
+
+:deep(.md .md-table) {
+  min-width: 100%;
+  margin: 0;
+}
+
 :deep(.md th),
 :deep(.md td) {
   border: 1px solid var(--border);
   padding: 5px 7px;
+}
+
+:deep(.md th) {
+  background: #f7f9fb;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 :deep(.md .katex-display) {

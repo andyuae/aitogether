@@ -11,6 +11,44 @@ function escapeHtml(value: string): string {
     .replaceAll("'", '&#39;')
 }
 
+// 修复模型常见的强调符号空格、全角符号和未闭合加粗，降低原始符号直接露出的概率。
+export function repairEmphasis(text: string): string {
+  const repaired = text
+    .replace(/\r\n?/g, '\n')
+    .replaceAll('＊＊', '**')
+    .replaceAll('＿＿', '__')
+    .replaceAll('～～', '~~')
+    .replace(/(\*\*|__|~~)([ \t]+)([^\n]*?\S)([ \t]+)\1/g, '$2$1$3$1$4')
+
+  let inFence = false
+  return repaired
+    .split('\n')
+    .map((line) => {
+      if (/^\s*(```|~~~)/.test(line)) {
+        inFence = !inFence
+        return line
+      }
+      if (inFence) return line
+
+      const markers = line.match(/(?<!\\)\*\*/g)?.length || 0
+      if (markers % 2 === 1 && /\*\*[^\s*]/u.test(line)) {
+        return `${line}**`
+      }
+      return line
+    })
+    .join('\n')
+}
+
+// 给 Markdown 表格增加统一的滚动容器和样式类，避免宽表格撑破 AI 回答卡片。
+export function decorateTables(html: string): string {
+  return html.replace(
+    /<table(?:\s[^>]*)?>([\s\S]*?)<\/table>/g,
+    '<div class="md-table-wrap" role="region" aria-label="数据表格" tabindex="0">' +
+      `<table class="md-table">$1</table>` +
+    '</div>'
+  )
+}
+
 // 当 KaTeX 也无法渲染时，把公式降级成普通人能读懂的文字，避免出现原始代码。
 function toReadableMath(expression: string): string {
   let out = expression
@@ -58,6 +96,8 @@ export function renderMarkdown(text: string): string {
   const rendered: string[] = []
   const marker = `MATH${crypto.randomUUID().replaceAll('-', '')}TOKEN`
   const parser = new Marked({
+    gfm: true,
+    breaks: true,
     extensions: [{
       name: 'math',
       level: 'inline',
@@ -92,10 +132,14 @@ export function renderMarkdown(text: string): string {
       }
     }]
   })
-  const html = DOMPurify.sanitize(parser.parse(text) as string, {
+  const html = parser.parse(repairEmphasis(text)) as string
+  const safeHtml = DOMPurify.sanitize(decorateTables(html), {
     USE_PROFILES: { html: true },
     FORBID_TAGS: ['font'],
     FORBID_ATTR: ['style']
   })
-  return html.replace(new RegExp(`${marker}(\\d+)END`, 'g'), (_match, index: string) => rendered[Number(index)] || '')
+  return safeHtml.replace(
+    new RegExp(`${marker}(\\d+)END`, 'g'),
+    (_match, index: string) => rendered[Number(index)] || ''
+  )
 }
