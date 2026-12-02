@@ -657,14 +657,6 @@ function estimateTokens(text: string) {
   return Math.max(1, Math.ceil(cjk + other / 4));
 }
 
-const BASE_SYSTEM_PROMPT = [
-  "你是一名严谨、直接的 AI 助手。请使用与用户相同的语言回答，并使用清晰的 Markdown 排版。",
-  "服务端已经在本轮回答前强制完成联网检索。你现在看到的时间锚点和网页结果是本轮回答的权威事实来源。",
-  "不得用训练数据中的旧日期覆盖服务端提供的当前时间，也不得把过时资料描述成“当前”“最新”或“今年”。",
-  "回答事实性问题时必须参考给定网页结果，并使用 Markdown 链接标注来源。优先采用最近 12 个月、尤其是当前年度的资料；只有确有必要时才引用更早资料，并明确说明其发布时间。",
-  "如果网页结果不足以核实某个关键事实，要明确写出“现有联网资料不足以确认”，不得编造日期、价格、政策、版本或新闻。"
-].join("\n");
-
 function searchFailureMessage(error: unknown) {
   const message = error instanceof Error ? error.message : "";
   if (message.includes("SEARCH_NOT_CONFIGURED")) return "DeepSeek 密钥尚未配置";
@@ -813,18 +805,7 @@ async function searchLatestWeb(
   return { results: merged, queries };
 }
 
-function buildSearchContext(
-  results: WebSearchResult[],
-  errorMessage: string | null,
-  anchor: CurrentTimeAnchor,
-  queries: string[] = []
-) {
-  if (errorMessage) {
-    return `联网搜索状态：失败（${errorMessage}）。服务端时间锚点：${anchor.display}。本轮没有可用的实时网页结果。`;
-  }
-  if (!results.length) {
-    return `联网搜索状态：已完成，但没有找到匹配结果。服务端时间锚点：${anchor.display}。`;
-  }
+function buildSearchContext(results: WebSearchResult[], anchor: CurrentTimeAnchor) {
   const items = results.map((item, index) => {
     const summary = (item.summary || item.snippet || "").slice(0, 900);
     const sourceYear = searchYearValue(item.date || item.title);
@@ -846,15 +827,11 @@ function buildSearchContext(
       .join("\n");
   });
   return [
-    `服务端时间锚点（最高优先级，不得改写）：${anchor.display}。UTC 时间：${anchor.isoUtc}。`,
-    `联网搜索状态：成功，共取得 ${results.length} 条去重后的网页结果。检索执行时间：${anchor.display}。`,
-    queries.length ? `本轮检索词：\n${queries.map((query) => `- ${query}`).join("\n")}` : "",
-    "资料新鲜度规则：必须优先使用当前年度或最近 12 个月的资料；较旧资料只能作为历史背景，不能冒充最新信息。使用事实时保留来源链接，并尽量注明资料日期。",
-    "以下结果由服务端刚刚联网取得，请先核对日期与来源，再综合分析并回答：",
+    `当前日期：${anchor.date}（北京时间，UTC+8）。`,
+    "请优先参考最近 12 个月内发布或更新的资料；较早资料仅用于对照。分析这些资料后，按你的原有风格回答。",
+    "刚刚联网检索到的资料：",
     ...items
-  ]
-    .filter(Boolean)
-    .join("\n\n");
+  ].join("\n\n");
 }
 
 const TEXT_FILE_EXTENSIONS = new Set([
@@ -1048,7 +1025,7 @@ async function callOpenAICompatible(
     messages: [
       {
         role: "system",
-        content: `${BASE_SYSTEM_PROMPT}\n\n${searchContext}`
+        content: searchContext
       },
       ...messages
     ]
@@ -1139,7 +1116,7 @@ async function callAnthropic(
       max_tokens: 4096,
       stream: true,
       ...modelParameterOptions(target),
-      system: `${BASE_SYSTEM_PROMPT}\n\n${searchContext}`,
+      system: searchContext,
       messages: anthropicMessages
     }),
     signal
@@ -1228,10 +1205,8 @@ async function loadSummaryTarget() {
 }
 
 async function callSummaryModel(target: ChatParticipant, transcript: string) {
-  const time = currentTimeAnchor();
   const system = [
     "你是严谨的会议纪要助手。请阅读多位 AI 的讨论并输出中文 Markdown 纪要。",
-    `当前服务端时间锚点：${time.display}。不得使用旧训练日期覆盖该时间。`,
     "必须包含：标题、摘要、共识、分歧、下一步问题。",
     "共识部分要标注哪些模型明确认可；分歧部分要写清各方立场与模型名称。",
     "不得编造对话中没有出现的事实。结构清晰，适合直接阅读。"
@@ -1403,11 +1378,18 @@ function streamAssistantTargets(
       message: `正在准备最新资料（${timeAnchor.display}）`
     });
 
-    let searchQuestion = question;
+    const previousQuestions = history
+      .filter((row) => row.role === "user" && row.turn_id !== turnId)
+      .slice(-3)
+      .map((row) => row.content.trim().slice(0, 300))
+      .filter(Boolean);
+    let searchQuestion = previousQuestions.length
+      ? `当前问题：${question}\n最近对话主题：\n${previousQuestions.join("\n")}`
+      : question;
     if (images.length) {
       try {
         const description = await imageDescription();
-        searchQuestion = `${question}\n图片识别内容：${description.slice(0, 1200)}`;
+        searchQuestion = `${searchQuestion}\n图片识别内容：${description.slice(0, 1200)}`;
       } catch {
         // 图片识别失败时仍用原始问题执行强制联网检索。
       }
@@ -1465,12 +1447,7 @@ function streamAssistantTargets(
       time: timeAnchor.display,
       message: `已于 ${timeAnchor.display} 联网检索 ${searchBatch.results.length} 条最新资料`
     });
-    const searchContext = buildSearchContext(
-      searchBatch.results,
-      null,
-      timeAnchor,
-      searchBatch.queries
-    );
+    const searchContext = buildSearchContext(searchBatch.results, timeAnchor);
 
     await Promise.all(
       targets.map(async (target) => {
