@@ -659,10 +659,16 @@ function estimateTokens(text: string) {
 
 function searchFailureMessage(error: unknown) {
   const message = error instanceof Error ? error.message : "";
+  if (error instanceof Error && error.name === "AbortError") return "联网搜索超时";
   if (message.includes("SEARCH_NOT_CONFIGURED")) return "DeepSeek 密钥尚未配置";
   if (message.includes("401")) return "DeepSeek 密钥无法使用联网搜索";
   if (message.includes("402")) return "联网搜索额度不足";
   if (message.includes("429")) return "联网搜索请求过于频繁";
+  if (message.includes("400")) return "联网搜索请求参数异常";
+  if (message.includes("404")) return "联网搜索接口不可用";
+  if (/HTTP 5\d\d/.test(message)) return "联网搜索服务暂时异常";
+  if (/timeout|abort/i.test(message)) return "联网搜索超时";
+  if (/fetch failed|ECONN|ENOTFOUND|network/i.test(message)) return "联网搜索网络连接失败";
   return "联网搜索暂时不可用";
 }
 
@@ -755,10 +761,10 @@ async function searchWeb(
 ) {
   const apiKey = await getDeepseekApiKey();
   const normalizedQuery =
-    [...query.trim().replace(/\s+/g, " ")].slice(0, 220).join("") ||
+    [...query.trim().replace(/\s+/g, " ")].slice(0, 128).join("") ||
     `${anchor.year}年${anchor.month}月最新信息`;
   const normalizedOriginal =
-    [...originalQuestion.trim().replace(/\s+/g, " ")].slice(0, 600).join("") ||
+    [...originalQuestion.trim().replace(/\s+/g, " ")].slice(0, 128).join("") ||
     normalizedQuery;
   const response = await fetch("https://api.deepseek.com/v1/tools/search", {
     method: "POST",
@@ -786,18 +792,22 @@ async function searchLatestWeb(
   question: string,
   anchor: CurrentTimeAnchor
 ): Promise<WebSearchBatch> {
-  const normalized = question.trim().replace(/\s+/g, " ").slice(0, 320);
+  const normalized = question.trim().replace(/\s+/g, " ").slice(0, 120);
   const queries = [
-    `${normalized} ${anchor.year}年${anchor.month}月 最新资料 官方来源`,
+    `${anchor.year}年${anchor.month}月 最新资料 ${normalized} 官方来源`,
     `${normalized} ${anchor.year} 最新消息 最近更新`
   ];
   const results: WebSearchResult[] = [];
   let lastError: unknown = null;
-  for (const query of queries) {
+  for (let index = 0; index < queries.length; index += 1) {
     try {
-      results.push(...(await searchWeb(query, question, anchor)));
+      results.push(...(await searchWeb(queries[index]!, question, anchor)));
     } catch (error) {
       lastError = error;
+    }
+    if (results.length >= 3) break;
+    if (index < queries.length - 1) {
+      await new Promise((resolve) => setTimeout(resolve, 350));
     }
   }
   const merged = sortSearchResults(dedupeSearchResults(results), anchor).slice(0, 10);
