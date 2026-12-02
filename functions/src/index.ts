@@ -655,18 +655,21 @@ function searchDateValue(value: string | null | undefined) {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-function searchYearValue(value: string | null | undefined) {
-  return Number(value?.match(/(?:19|20)\d{2}/)?.[0] || 0);
+function twelveMonthsBefore(anchor: CurrentTimeAnchor) {
+  const cutoff = new Date(anchor.isoUtc);
+  cutoff.setUTCFullYear(cutoff.getUTCFullYear() - 1);
+  return cutoff.getTime();
 }
 
 function sortSearchResults(results: WebSearchResult[], anchor: CurrentTimeAnchor) {
   return [...results].sort((left, right) => {
     const leftDate = searchDateValue(left.date);
     const rightDate = searchDateValue(right.date);
-    const currentYear = Number(anchor.year);
-    const leftCurrentYear = searchYearValue(left.date) === currentYear ? 1 : 0;
-    const rightCurrentYear = searchYearValue(right.date) === currentYear ? 1 : 0;
-    if (leftCurrentYear !== rightCurrentYear) return rightCurrentYear - leftCurrentYear;
+    const cutoff = twelveMonthsBefore(anchor);
+    const anchorDate = Date.parse(anchor.isoUtc);
+    const leftRecent = leftDate >= cutoff && leftDate <= anchorDate ? 1 : 0;
+    const rightRecent = rightDate >= cutoff && rightDate <= anchorDate ? 1 : 0;
+    if (leftRecent !== rightRecent) return rightRecent - leftRecent;
     if (leftDate !== rightDate) return rightDate - leftDate;
     return Number(right.authority || 0) - Number(left.authority || 0);
   });
@@ -680,6 +683,14 @@ function dedupeSearchResults(results: WebSearchResult[]) {
     unique.set(key, item);
   }
   return [...unique.values()];
+}
+
+function usableSearchResults(results: WebSearchResult[]) {
+  return results.filter((item) => {
+    const url = String(item.url || '').trim();
+    const description = String(item.summary || item.snippet || '').trim();
+    return /^https?:\/\//i.test(url) && Boolean(description);
+  });
 }
 
 async function searchWithProvider(
@@ -714,7 +725,7 @@ async function searchWithProvider(
       }>;
     };
     return sortSearchResults(
-      dedupeSearchResults(
+      usableSearchResults(dedupeSearchResults(
         (data.search_results || []).map((item) => ({
           ...item,
           summary: item.chunks
@@ -723,7 +734,7 @@ async function searchWithProvider(
             .join("\n")
             .slice(0, 900) || item.snippet
         }))
-      ),
+      )),
       anchor
     ).slice(0, 8);
   }
@@ -769,7 +780,7 @@ async function searchWithDeepseekKey(
   }
   const data = (await response.json()) as { results?: WebSearchResult[] };
   return sortSearchResults(
-    dedupeSearchResults(Array.isArray(data.results) ? data.results : []),
+    usableSearchResults(dedupeSearchResults(Array.isArray(data.results) ? data.results : [])),
     anchor
   ).slice(0, 8);
 }
@@ -789,13 +800,14 @@ async function searchWithDeepseekFallback(
 function buildSearchContext(results: WebSearchResult[], anchor: CurrentTimeAnchor) {
   const items = results.map((item, index) => {
     const summary = (item.summary || item.snippet || "").slice(0, 900);
-    const sourceYear = searchYearValue(item.date || item.title);
-    const currentYear = Number(anchor.year);
-    const freshness = sourceYear
-      ? sourceYear >= currentYear
-        ? "当前年度资料"
-        : `${currentYear - sourceYear} 年前的历史资料`
-      : "发布日期未知";
+    const sourceDate = searchDateValue(item.date);
+    const freshness = !sourceDate
+      ? "发布日期未知"
+      : sourceDate > Date.parse(anchor.isoUtc)
+        ? "日期晚于当前时间，请核实"
+        : sourceDate >= twelveMonthsBefore(anchor)
+          ? "最近 12 个月资料"
+          : "较早资料";
     return [
       `[${index + 1}] ${item.title || "未命名网页"}`,
       `来源：${item.url || "未提供"}`,
@@ -810,8 +822,9 @@ function buildSearchContext(results: WebSearchResult[], anchor: CurrentTimeAncho
   return [
     `当前日期：${anchor.date}（北京时间，UTC+8）。`,
     "请优先参考最近 12 个月内发布或更新的资料；较早资料仅用于对照参考。分析这些资料后，再回答我。",
+    results.length ? "以下是本次联网取得的搜索资料：" : "",
     ...items
-  ].join("\n\n");
+  ].filter(Boolean).join("\n\n");
 }
 
 const TEXT_FILE_EXTENSIONS = new Set([
@@ -1089,7 +1102,8 @@ async function callOpenAIResponsesWithWebSearch(
       instructions,
       stream: true,
       tools: [{ type: "web_search" }],
-      tool_choice: "auto"
+      tool_choice: "auto",
+      include: ["web_search_call.action.sources"]
     }),
     signal
   });
@@ -1139,7 +1153,7 @@ async function callOpenAIResponsesWithWebSearch(
     }
     const hasNativeResults =
       nativeSearchCompleted &&
-      (nativeSearchResultCount === null || nativeSearchResultCount > 0);
+      nativeSearchResultCount !== null && nativeSearchResultCount > 0;
     if (hasNativeResults && !nativeSearchDetected) {
       nativeSearchDetected = true;
       await onSearchAccepted();
@@ -1451,6 +1465,7 @@ function streamAssistantTargets(
       closed = true;
       for (const controller of controllers.values()) controller.abort();
     });
+    const searchStates = new Map<string, { status: string; source: string }>();
     const send = (event: string, payload: unknown) => {
       if (closed) return Promise.resolve();
       writeQueue = writeQueue
@@ -1459,6 +1474,10 @@ function streamAssistantTargets(
           closed = true;
         });
       return writeQueue;
+    };
+    const sendSearch = (payload: { providerKey: ProviderKey; modelId: string; status: string; source: string; [key: string]: unknown }) => {
+      searchStates.set(`${payload.providerKey}:${payload.modelId}`, { status: payload.status, source: payload.source });
+      return send('search', payload);
     };
 
     const history = await loadConversationHistory(conversationId);
@@ -1524,7 +1543,7 @@ function streamAssistantTargets(
         try {
           let searchContext = baseInstructions;
           const applyDeepseekFallbackSearch = async (reason: string) => {
-            await send("search", {
+            await sendSearch({
               status: "searching",
               source: "fallback",
               providerKey: target.providerKey,
@@ -1538,7 +1557,7 @@ function streamAssistantTargets(
               );
               if (fallbackResults.length) {
                 searchContext = buildSearchContext(fallbackResults, timeAnchor);
-                await send("search", {
+                await sendSearch({
                   status: "done",
                   source: "fallback",
                   providerKey: target.providerKey,
@@ -1547,7 +1566,7 @@ function streamAssistantTargets(
                   message: `${target.providerName} 已通过 DeepSeek 后备搜索取得 ${fallbackResults.length} 条资料`
                 });
               } else {
-                await send("search", {
+                await sendSearch({
                   status: "failed",
                   source: "fallback",
                   providerKey: target.providerKey,
@@ -1557,7 +1576,7 @@ function streamAssistantTargets(
                 });
               }
             } catch (error) {
-              await send("search", {
+              await sendSearch({
                 status: "failed",
                 source: "fallback",
                 providerKey: target.providerKey,
@@ -1568,7 +1587,7 @@ function streamAssistantTargets(
             }
           };
           const markNativeSearchFailed = async () => {
-            await send("search", {
+            await sendSearch({
               status: "failed",
               source: "native",
               providerKey: target.providerKey,
@@ -1579,7 +1598,7 @@ function streamAssistantTargets(
           };
 
           if (target.providerKey === "deepseek" || target.providerKey === "kimi") {
-            await send("search", {
+            await sendSearch({
               status: "searching",
               source: "native",
               providerKey: target.providerKey,
@@ -1596,7 +1615,7 @@ function streamAssistantTargets(
               if (providerResults.length) {
                 providerSearchReady = true;
                 searchContext = buildSearchContext(providerResults, timeAnchor);
-                await send("search", {
+                await sendSearch({
                   status: "done",
                   source: "native",
                   providerKey: target.providerKey,
@@ -1605,7 +1624,7 @@ function streamAssistantTargets(
                   message: `${target.providerName} 已取得 ${providerResults.length} 条联网资料`
                 });
               } else {
-                await send("search", {
+                await sendSearch({
                   status: "failed",
                   source: "native",
                   providerKey: target.providerKey,
@@ -1615,7 +1634,7 @@ function streamAssistantTargets(
                 });
               }
             } catch (error) {
-              await send("search", {
+              await sendSearch({
                 status: "failed",
                 source: "native",
                 providerKey: target.providerKey,
@@ -1628,7 +1647,7 @@ function streamAssistantTargets(
               await applyDeepseekFallbackSearch("原生联网未取得有效资料");
             }
           } else {
-            await send("search", {
+            await sendSearch({
               status: "searching",
               source: "native",
               providerKey: target.providerKey,
@@ -1674,7 +1693,7 @@ function streamAssistantTargets(
                 true,
                 async () => {
                   nativeSearchAccepted = true;
-                  await send("search", {
+                  await sendSearch({
                     status: "done",
                     source: "native",
                     providerKey: target.providerKey,
@@ -1719,7 +1738,7 @@ function streamAssistantTargets(
                 onDelta,
                 async () => {
                   nativeSearchAccepted = true;
-                  await send("search", {
+                  await sendSearch({
                     status: "done",
                     source: "native",
                     providerKey: target.providerKey,
@@ -1774,6 +1793,16 @@ function streamAssistantTargets(
             ...usage
           });
         } catch (error) {
+          const lastSearch = searchStates.get(`${target.providerKey}:${target.modelId}`);
+          if (lastSearch?.status === 'searching') {
+            await sendSearch({
+              status: 'failed',
+              source: lastSearch.source,
+              providerKey: target.providerKey,
+              modelId: target.modelId,
+              message: '本次未能确认联网结果'
+            });
+          }
           const stopped = controller.signal.aborted;
           const status = stopped ? "stopped" : "failed";
           const message = stopped

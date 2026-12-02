@@ -17,6 +17,7 @@
     "echarts": "^5.5.1",
     "element-plus": "^2.9.0",
     "exceljs": "^4.4.0",
+    "katex": "0.16.22",
     "marked": "^12.0.2",
     "papaparse": "^5.4.1",
     "pinia": "^3.0.0",

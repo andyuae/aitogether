@@ -2,8 +2,7 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import DOMPurify from 'dompurify'
-import { marked } from 'marked'
+import { renderMarkdown } from '@/utils/markdown'
 import { useAuthStore } from '@/stores/auth'
 import BrandLogo from '@/components/BrandLogo.vue'
 import {
@@ -174,9 +173,9 @@ function savedModel(
     content: answer.content || '',
     messageId: answer.id,
     status,
-    searchStatus: answer.status === 'completed' ? 'done' : 'idle',
+    searchStatus: 'idle',
     searchSource: '',
-    searchMessage: answer.status === 'completed' ? '已完成联网' : '',
+    searchMessage: '',
     error:
       status === 'stopped' && !answer.error
         ? '上次回答因页面关闭而中断，可重试。'
@@ -329,11 +328,7 @@ function modelForTurn(template: Model, turnKey: string): Model {
 }
 
 function sanitizeMarkdown(text: string) {
-  return DOMPurify.sanitize(marked.parse(text) as string, {
-    USE_PROFILES: { html: true },
-    FORBID_TAGS: ['font'],
-    FORBID_ATTR: ['style']
-  })
+  return renderMarkdown(text)
 }
 
 async function loadModels() {
