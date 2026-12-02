@@ -68,6 +68,7 @@ interface ChatTurn {
     sizeBytes: number
     status: 'ok' | 'failed'
     error?: string | null
+    text?: string
     dataUrl?: string
     previewUrl?: string
   }>
@@ -776,6 +777,71 @@ function createStreamHandlers(session: ChatSession, turn: ChatTurn): ChatStreamH
   }
 }
 
+async function submitQuestion(
+  session: ChatSession,
+  question: string,
+  attachments: ChatAttachmentPayload[],
+  previewUrls: Array<string | undefined> = []
+) {
+  const turnKey = `turn-${++turnSequence}`
+  const turn: ChatTurn = {
+    key: turnKey,
+    question,
+    attachments: attachments.map(
+      ({ fileName, mimeType, sizeBytes, text, dataUrl, status }, index) => ({
+        fileName,
+        mimeType,
+        sizeBytes,
+        text,
+        dataUrl,
+        status,
+        previewUrl: previewUrls[index]
+      })
+    ),
+    models: participantTemplates.value.map((template) => modelForTurn(template, turnKey))
+  }
+  session.turns.push(turn)
+  if (session.title === '新会话') {
+    session.title = question.replace(/\s+/g, ' ').slice(0, 24) || '新会话'
+  }
+  scrollPageToLatest(true)
+  const controller = new AbortController()
+  streamControllers.set(session.key, controller)
+  try {
+    await streamChatTurn(
+      {
+        content: question,
+        conversationId: session.conversationId,
+        attachments
+      },
+      createStreamHandlers(session, turn),
+      controller.signal
+    )
+  } catch (error) {
+    if (controller.signal.aborted) {
+      for (const model of turn.models) {
+        if (model.status === 'waiting' || model.status === 'streaming') {
+          model.status = 'stopped'
+          model.error = '回答已停止'
+        }
+      }
+    } else {
+      const message = error instanceof Error ? error.message : '发送失败，请稍后重试'
+      for (const model of turn.models) {
+        if (model.status === 'waiting' || model.status === 'streaming') {
+          model.status = 'failed'
+          model.error = message
+        }
+      }
+      ElMessage.error(message)
+    }
+  } finally {
+    if (streamControllers.get(session.key) === controller) {
+      streamControllers.delete(session.key)
+    }
+  }
+}
+
 async function send() {
   const text = input.value.trim()
   if (!text && !pendingAttachments.value.length) {
@@ -832,64 +898,69 @@ async function send() {
     return
   }
   const question = text || '请分析我上传的附件。'
+  const previewUrls = pendingAttachments.value.map((attachment) => attachment.previewUrl)
   input.value = ''
-  const turnKey = `turn-${++turnSequence}`
-  const turn: ChatTurn = {
-    key: turnKey,
-    question,
-    attachments: attachments.map(
-      ({ fileName, mimeType, sizeBytes, dataUrl, status }, index) => ({
-        fileName,
-        mimeType,
-        sizeBytes,
-        dataUrl,
-        status,
-        previewUrl: pendingAttachments.value[index]?.previewUrl
-      })
-    ),
-    models: participantTemplates.value.map((template) => modelForTurn(template, turnKey))
-  }
-  session.turns.push(turn)
-  if (session.title === '新会话') {
-    session.title = question.replace(/\s+/g, ' ').slice(0, 24) || '新会话'
-  }
   pendingAttachments.value = []
-  scrollPageToLatest(true)
-  const controller = new AbortController()
-  streamControllers.set(session.key, controller)
-  try {
-    await streamChatTurn(
-      {
-        content: question,
-        conversationId: session.conversationId,
-        attachments
-      },
-      createStreamHandlers(session, turn),
-      controller.signal
-    )
-  } catch (error) {
-    if (controller.signal.aborted) {
-      for (const model of turn.models) {
-        if (model.status === 'waiting' || model.status === 'streaming') {
-          model.status = 'stopped'
-          model.error = '回答已停止'
-        }
-      }
-    } else {
-      const message = error instanceof Error ? error.message : '发送失败，请稍后重试'
-      for (const model of turn.models) {
-        if (model.status === 'waiting' || model.status === 'streaming') {
-          model.status = 'failed'
-          model.error = message
-        }
-      }
-      ElMessage.error(message)
-    }
-  } finally {
-    if (streamControllers.get(session.key) === controller) {
-      streamControllers.delete(session.key)
-    }
+  await submitQuestion(session, question, attachments, previewUrls)
+}
+
+const editingTurnKey = ref<string | null>(null)
+const editQuestionDraft = ref('')
+
+function startEditTurn(turn: ChatTurn) {
+  if (chatBusy.value) {
+    ElMessage.warning('当前回答尚未结束，请稍后再编辑')
+    return
   }
+  editingTurnKey.value = turn.key
+  editQuestionDraft.value = turn.question
+}
+
+function cancelEditTurn() {
+  editingTurnKey.value = null
+  editQuestionDraft.value = ''
+}
+
+async function resubmitEditedTurn(turn: ChatTurn) {
+  if (chatBusy.value) {
+    ElMessage.warning('当前回答尚未结束，请稍后再重新发送')
+    return
+  }
+  const question = editQuestionDraft.value.trim()
+  const reusableAttachments = turn.attachments
+    .filter(
+      (attachment) =>
+        attachment.status === 'ok' && (attachment.text || attachment.dataUrl)
+    )
+    .map(
+      (attachment): ChatAttachmentPayload => ({
+        fileName: attachment.fileName,
+        mimeType: attachment.mimeType,
+        sizeBytes: attachment.sizeBytes,
+        text: attachment.text,
+        dataUrl: attachment.dataUrl,
+        status: 'ok'
+      })
+    )
+  if (!question && !reusableAttachments.length) {
+    ElMessage.warning('请输入修改后的内容')
+    return
+  }
+  if (turn.attachments.length && reusableAttachments.length !== turn.attachments.length) {
+    ElMessage.warning('原附件内容已不在当前页面中，本次将只重新发送文字')
+  }
+  const previewUrls = reusableAttachments.map(
+    (attachment) =>
+      turn.attachments.find((item) => item.fileName === attachment.fileName)?.previewUrl
+  )
+  editingTurnKey.value = null
+  editQuestionDraft.value = ''
+  await submitQuestion(
+    activeSession.value,
+    question || '请分析我上传的附件。',
+    reusableAttachments,
+    previewUrls
+  )
 }
 
 async function retryModel(model: Model) {
@@ -1306,12 +1377,46 @@ function statusText(model: Model) {
                   :alt="attachment.fileName"
                 />
               </div>
-              <div class="user-bubble">{{ turn.question }}</div>
+              <div v-if="editingTurnKey === turn.key" class="user-edit-panel">
+                <el-input
+                  v-model="editQuestionDraft"
+                  type="textarea"
+                  :autosize="{ minRows: 2, maxRows: 7 }"
+                  placeholder="修改你的问题"
+                  @keydown.ctrl.enter.prevent="resubmitEditedTurn(turn)"
+                  @keydown.meta.enter.prevent="resubmitEditedTurn(turn)"
+                />
+                <div class="user-edit-actions">
+                  <el-button size="small" @click="cancelEditTurn">取消</el-button>
+                  <el-button
+                    type="primary"
+                    size="small"
+                    :disabled="chatBusy"
+                    @click="resubmitEditedTurn(turn)"
+                  >
+                    保存并重新发送
+                  </el-button>
+                </div>
+              </div>
+              <div v-else class="user-bubble">{{ turn.question }}</div>
               <div v-if="turn.attachments.length" class="user-attachments">
                 <span v-for="attachment in turn.attachments" :key="attachment.fileName">
                   <i>▧</i>{{ attachment.fileName }}
                   <small>{{ formatFileSize(attachment.sizeBytes) }}</small>
                 </span>
+              </div>
+              <div v-if="editingTurnKey !== turn.key" class="user-bubble-actions">
+                <button type="button" @click="copyText(turn.question, '已复制我的问题')">
+                  复制
+                </button>
+                <button
+                  type="button"
+                  :disabled="chatBusy"
+                  title="编辑后自动重新发送给全部 AI"
+                  @click="startEditTurn(turn)"
+                >
+                  编辑
+                </button>
               </div>
             </div>
             <div class="user-avatar">我</div>
@@ -1761,6 +1866,56 @@ function statusText(model: Model) {
   line-height: 1.65;
   white-space: pre-wrap;
   box-shadow: 0 2px 8px rgba(45, 91, 58, 0.05);
+}
+
+.user-edit-panel {
+  width: min(760px, 100%);
+  padding: 8px;
+  border: 1px solid #bcdcc3;
+  border-radius: 12px;
+  background: #f7fcf8;
+}
+
+.user-edit-panel :deep(.el-textarea__inner) {
+  min-height: 64px !important;
+  border-color: #b9d8c0;
+  border-radius: 8px;
+  background: #fff;
+  font: 13px/1.65 var(--font);
+  box-shadow: none;
+  resize: vertical;
+}
+
+.user-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 7px;
+}
+
+.user-bubble-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: -2px;
+}
+
+.user-bubble-actions button {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #7d8ba0;
+  font: 11px/1.4 var(--font);
+  cursor: pointer;
+}
+
+.user-bubble-actions button:hover {
+  color: var(--primary);
+}
+
+.user-bubble-actions button:disabled {
+  color: #b7bec9;
+  cursor: not-allowed;
 }
 
 .user-image-grid {
