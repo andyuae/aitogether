@@ -2680,6 +2680,39 @@ function searchStatusTitle(model: Model) {
   font-weight: 600;
 }
 
+:deep(.md pre) {
+  margin: 10px 0;
+  padding: 10px 12px;
+  background: #f6f8fd;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  color: #2b3442;
+}
+
+:deep(.md pre code) {
+  background: none;
+  padding: 0;
+  border: none;
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+:deep(.md code) {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  background: #eef1f6;
+  color: #1f2633;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
 :deep(.md ul),
 :deep(.md ol) {
   padding-left: 20px;
