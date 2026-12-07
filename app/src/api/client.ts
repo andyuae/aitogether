@@ -110,6 +110,10 @@ export function purgeConversation(conversationId: string) {
   return api.delete<{ ok: boolean }>(`/chat/trash/${conversationId}`)
 }
 
+export function emptyTrash() {
+  return api.delete<{ deleted: number }>('/chat/trash')
+}
+
 export interface SummaryRecord {
   id: string
   version: number

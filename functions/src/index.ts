@@ -2096,6 +2096,18 @@ app.post("/chat/trash/:id/restore", async (c) => {
   return c.json({ ok: true });
 });
 
+app.delete("/chat/trash", async (c) => {
+  const user = await requireUser(c);
+  if (!user) return c.json({ message: "未登录或账号已停用" }, 401);
+  const result = await pool.query(
+    `delete from app.conversations
+      where user_id = $1 and status = 'deleted'
+      returning id`,
+    [user.id]
+  );
+  return c.json({ deleted: result.rowCount || 0 });
+});
+
 app.delete("/chat/trash/:id", async (c) => {
   const user = await requireUser(c);
   if (!user) return c.json({ message: "未登录或账号已停用" }, 401);

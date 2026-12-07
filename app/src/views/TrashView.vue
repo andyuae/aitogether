@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import BrandLogo from '@/components/BrandLogo.vue'
 import {
+  emptyTrash,
   getTrash,
   purgeConversation,
   restoreConversation,
@@ -66,6 +67,22 @@ async function purge(item: TrashConversation) {
   }
 }
 
+async function emptyAll() {
+  if (!items.value.length) return
+  try {
+    await ElMessageBox.confirm(
+      `将永久删除回收站中的 ${items.value.length} 个会话，对话内容、AI 回答、附件文字和会议总结都无法恢复。`,
+      '清空回收站',
+      { confirmButtonText: '清空回收站', cancelButtonText: '取消', type: 'warning' }
+    )
+    const data = await emptyTrash()
+    items.value = []
+    ElMessage.success(`已清空回收站，共删除 ${data.deleted} 个会话`)
+  } catch {
+    // 用户取消或请求失败时保留列表
+  }
+}
+
 onMounted(loadTrash)
 </script>
 
@@ -80,6 +97,13 @@ onMounted(loadTrash)
     </header>
 
     <main class="content">
+      <div class="toolbar">
+        <span class="muted">共 {{ items.length }} 个会话</span>
+        <span class="spacer" />
+        <el-button type="danger" plain size="small" :disabled="!items.length" @click="emptyAll">
+          清空回收站
+        </el-button>
+      </div>
       <el-table v-loading="loading" :data="items" size="small" empty-text="回收站中还没有会话">
         <el-table-column prop="title" label="标题" min-width="260" />
         <el-table-column label="删除时间 / 剩余" min-width="200">
@@ -137,5 +161,11 @@ onMounted(loadTrash)
 .muted {
   color: var(--text-3);
   font-size: 12px;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  margin-bottom: 12px;
 }
 </style>
