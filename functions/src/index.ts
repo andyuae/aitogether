@@ -820,6 +820,7 @@ function buildSearchContext(results: WebSearchResult[], anchor: CurrentTimeAncho
       .join("\n");
   });
   return [
+    "你正在进行多轮对话。请只回答用户最新一条消息中的问题，不要复述、总结或续写上一轮的回答，也不要沿用上一轮的编号（例如“一、二、三”）。如果需要参考历史信息，请用一两句话简要说明即可，不要重新回答旧问题。",
     `当前日期：${anchor.date}（北京时间，UTC+8）。`,
     "请优先参考最近 12 个月内发布或更新的资料；较早资料仅用于对照参考。分析这些资料后，再回答我。",
     results.length ? "以下是本次联网取得的搜索资料：" : "",
