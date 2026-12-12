@@ -447,7 +447,11 @@ async function loadConversationHistory(conversationId: string) {
   return result.rows;
 }
 
-function messagesForParticipant(history: any[], target: ChatParticipant): ChatMessage[] {
+function messagesForParticipant(
+  history: any[],
+  target: ChatParticipant,
+  includePreviousAnswers = false
+): ChatMessage[] {
   const messages = history
     .filter(
       (row) =>
@@ -468,11 +472,16 @@ function messagesForParticipant(history: any[], target: ChatParticipant): ChatMe
               .join("\n\n")
               .slice(0, 80_000)
           : "";
+      const baseContent =
+        row.role === "assistant" && !includePreviousAnswers
+          ? "[上一轮回答已省略]"
+          : (row.content as string);
       return {
         role: row.role as "user" | "assistant",
-        content: attachmentText
-          ? `${row.content}\n\n以下是用户上传附件的内容：\n\n${attachmentText}`
-          : (row.content as string)
+        content:
+          row.role === "user" && attachmentText
+            ? `${baseContent}\n\n以下是用户上传附件的内容：\n\n${attachmentText}`
+            : baseContent
       };
     });
 
@@ -1657,7 +1666,7 @@ function streamAssistantTargets(
             });
           }
 
-          let messages = messagesForParticipant(history, target);
+          let messages = messagesForParticipant(history, target, needsConversationContext);
           if (images.length) {
             if (target.supportsVision) {
               messages = withImageParts(messages, images);
