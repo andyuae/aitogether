@@ -258,10 +258,6 @@ async function restoreSessionTabs() {
     return
   }
 
-  if (!saved.sessions.some((session) => session.conversationId)) {
-    if (await recoverRecentSession()) return
-  }
-
   const restored: ChatSession[] = []
   for (const stored of saved.sessions.slice(0, 20)) {
     if (!stored.conversationId) {
