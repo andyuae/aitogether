@@ -1666,7 +1666,10 @@ function streamAssistantTargets(
             });
           }
 
-          let messages = messagesForParticipant(history, target, needsConversationContext);
+          let messages = messagesForParticipant(
+            history.filter((row) => row.turn_id === turnId),
+            target
+          );
           if (images.length) {
             if (target.supportsVision) {
               messages = withImageParts(messages, images);
